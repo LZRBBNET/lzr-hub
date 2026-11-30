@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { channelMessages } from "../../db/schema.ts";
+import { channelMessages, outboundMessages } from "../../db/schema.ts";
 import { describeMetaError } from "../integrations/meta/cloud-client.ts";
 import type { DeliveryStatus, MetaStatus } from "../integrations/meta/webhook-parser.ts";
 
@@ -46,7 +46,15 @@ export class DbDeliveryRepository implements DeliveryRepository {
       // Só resposta nossa: o `wamid` do cliente também está gravado, e recibo nunca é dele.
       .where(and(eq(channelMessages.externalMessageId, update.messageId), eq(channelMessages.role, "agent"), sql`${current} < ${STATUS_RANK[update.status]}`))
       .returning({ id: channelMessages.id });
-    return rows.length > 0;
+    // Mensagem disparada pelo motor (boas-vindas, pesquisa, cobrança, aviso de rede) não está na conversa: o recibo vai
+    // para o ledger dela. Sem isso, "enviado" era só "a Meta aceitou" — em 30/11 as boas-vindas foram aceitas e não
+    // chegaram, e o motivo da Meta foi descartado.
+    const outboundRank = sql`case ${outboundMessages.status} when 'sent' then 1 when 'delivered' then 2 when 'read' then 3 when 'failed' then 4 else 0 end`;
+    const outbound = await this.db.update(outboundMessages)
+      .set({ status: update.status, detail: update.error, updatedAt: update.at })
+      .where(and(eq(outboundMessages.externalMessageId, update.messageId), sql`${outboundRank} < ${STATUS_RANK[update.status]}`))
+      .returning({ id: outboundMessages.id });
+    return rows.length > 0 || outbound.length > 0;
   }
 }
 
