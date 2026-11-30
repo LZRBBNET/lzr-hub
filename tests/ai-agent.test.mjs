@@ -1,4 +1,5 @@
 import test from "node:test";
+import { AI_LIMIT_TEXT, aiReplyLimit } from "../lib/platform/ai-usage-limit-shared.ts";
 import assert from "node:assert/strict";
 import { CHANNEL_NAME, MemoryChannelRepository, SUGGESTION_ROLE, courtesyReply, processChannelMessage, promisesHuman } from "../lib/platform/n8n-channel-service.ts";
 import { MemorySupportMetricsRepository } from "../lib/platform/support-metrics.ts";
@@ -85,7 +86,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   const textos = () => enviados.map((body) => body.type === "interactive" ? body.interactive.body.text : body.text.body);
   const historico = () => channel.getHistory(CHANNEL_NAME, CLIENTE);
   const ticket = () => tickets.tickets.find((t) => t.status === "open");
-  return { receber, enviados, textos, chamadasN8n, historico, ticket, tickets, states };
+  return { receber, enviados, textos, chamadasN8n, historico, ticket, tickets, states, channel };
 }
 
 test("o modo autônomo liga pela flag própria e precisa do n8n configurado", () => {
@@ -626,4 +627,41 @@ test("identificado só pelo CPF: a IA não lista endereços para o número", asy
   await receber("de tarde");
   await receber("52998224725");
   assert.equal(pedidos[0].allowChoice, false);
+});
+
+test("teto de respostas da IA por número: avisa uma vez, depois guarda as falas sem chamar o modelo", async () => {
+  const { receber, textos, chamadasN8n, channel, historico } = await montar();
+  // 30 respostas da IA nos últimos 40 minutos: o teto da hora.
+  const antes = Date.now() - 40 * 60 * 1000;
+  await channel.saveMessages(CHANNEL_NAME, CLIENTE, Array.from({ length: 30 }, () => ({ role: "agent", content: "Resposta anterior", sentBy: "ia-agente" })));
+  // A memória carimba com a hora da gravação: ajusta o carimbo direto no armazenamento.
+  for (const row of channel.messageStore) row.createdAt = new Date(antes).toISOString();
+  await receber("estou sem internet");
+  assert.equal(textos().at(-1), AI_LIMIT_TEXT);
+  assert.equal(chamadasN8n.length, 0, "o modelo não é chamado");
+  assert.equal(channel.audits.filter((entry) => entry.action === "whatsapp.ai.rate_limited").length, 1);
+  const enviadas = textos().length;
+  await receber("oi?");
+  await receber("alguém?");
+  assert.equal(textos().length, enviadas, "depois do aviso, silêncio");
+  assert.equal(chamadasN8n.length, 0);
+  assert.ok((await historico()).some((row) => row.role === "customer" && row.content === "alguém?"), "a fala fica guardada para a equipe");
+});
+
+test("teto: conversa normal (menos de 30 respostas na hora) segue com a IA", () => {
+  const now = Date.now();
+  const rows = Array.from({ length: 29 }, () => ({ role: "agent", sentBy: "ia-agente", content: "ok", createdAt: new Date(now - 60_000).toISOString() }));
+  assert.equal(aiReplyLimit(rows, now), undefined);
+  assert.equal(aiReplyLimit([...rows, { role: "agent", sentBy: "ia", content: "ok", createdAt: new Date(now - 1000).toISOString() }], now)?.window, "hour");
+  const antigas = Array.from({ length: 200 }, () => ({ role: "agent", sentBy: "ia", content: "ok", createdAt: new Date(now - 25 * 3600_000).toISOString() }));
+  assert.equal(aiReplyLimit(antigas, now), undefined, "o que passou de 24 horas não conta");
+  const humanas = Array.from({ length: 40 }, () => ({ role: "agent", sentBy: "ana@bbnet", content: "ok", createdAt: new Date(now - 1000).toISOString() }));
+  assert.equal(aiReplyLimit(humanas, now), undefined, "resposta de atendente não conta");
+});
+
+test("fora do escopo: o roteiro manda recusar em uma frase e voltar para a internet", () => {
+  for (const intent of ["general_information", "out_of_scope", "technical_no_connection"]) {
+    assert.match(agentTask(intent), /Você só atende assuntos da BBNET/);
+    assert.match(agentTask(intent), /não responda nem em parte/);
+  }
 });

@@ -17,6 +17,7 @@ import { appVersion } from "../runtime/app-version.ts";
 import { traceAgentResult } from "../observability/trace-agent-result.ts";
 import { type ReplyOverrides } from "./reply-templates-shared.ts";
 import { AI_AGENT_SENDER, AI_SENDER, isAiSender } from "./conversation-state-shared.ts";
+import { AI_LIMIT_TEXT, aiReplyLimit } from "./ai-usage-limit-shared.ts";
 import { CLARIFY_BELOW, TRIAGE_MENU, listAsText, type InteractiveList } from "./triage-shared.ts";
 import { agentTask } from "./agent-playbook-shared.ts";
 import type { DoubtBotInput, DoubtBotResult } from "./doubt-bot-service.ts";
@@ -351,6 +352,18 @@ export async function processChannelMessage(
 ): Promise<ChannelResponse> {
   const existing = await repository.findIdempotent(input.idempotencyKey);
   if (existing) return existing;
+  // Teto de respostas da IA por número (`ai-usage-limit-shared.ts`): antes de qualquer caminho que chame o modelo.
+  if (options.autoReply) {
+    const limit = aiReplyLimit(await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => []), options.now ?? Date.now());
+    if (limit) {
+      if (limit.noticeSent) return holdActionTurn(repository, input, options);
+      await repository.audit({
+        correlationId: input.correlationId, entity: `conversation:${input.externalConversationId}`, action: "whatsapp.ai.rate_limited", result: "blocked",
+        reason: `Teto de respostas da IA atingido (${limit.count} ${limit.window === "hour" ? "na última hora" : "nas últimas 24 horas"}): a IA avisou e pausou; a conversa fica com a equipe.`,
+      }).catch(() => undefined);
+      return currentTurnClarification(repository, input, metrics, options, AI_LIMIT_TEXT, true);
+    }
+  }
   const greeting = publicGreeting(input.text);
   const handedOff = options.doubtBot?.handedOff || options.trustActionUnavailable === "ticket_handoff";
   const heldTrust = handedOff && !greeting && currentTrustRequest(input.text, [], options.now ?? Date.now());
