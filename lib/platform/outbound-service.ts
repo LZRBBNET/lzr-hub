@@ -152,7 +152,7 @@ async function deliverAll(options: OutboundRunOptions, report: OutboundReport, s
     const phone = whatsappNumber(delivery.contact.whatsapp, delivery.contact.mobile);
     if (!delivery.contact.active) { bump(stats.skipped, "cliente_inativo"); continue; }
     if (!phone) { bump(stats.skipped, "sem_celular"); continue; }
-    if (options.onlyTo?.size && !options.onlyTo.has(canonicalPhone(phone))) { bump(stats.skipped, "fora_do_teste"); continue; }
+    if (options.onlyTo && !options.onlyTo.has(canonicalPhone(phone))) { bump(stats.skipped, "fora_do_teste"); continue; }
     if (await options.repository.isOptedOut(canonicalPhone(phone))) { bump(stats.skipped, "pediu_para_sair"); continue; }
     if (options.dryRun) { stats.sent++; continue; }
     if (budget.left <= 0) return false;

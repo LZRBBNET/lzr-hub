@@ -149,6 +149,18 @@ export function canonicalPhone(phone: string): string {
   return digits;
 }
 
+/**
+ * A trava de teste (`OUTBOUND_ONLY_TO`). Vazia ou ausente = sem trava. Preenchida = **só** esses números, e se nenhum
+ * for válido, ninguém: um número digitado errado não pode virar "manda para todo mundo". Aceita com ou sem o 55.
+ */
+export function parseOnlyTo(raw: string | undefined): ReadonlySet<string> | undefined {
+  if (!raw?.trim()) return undefined;
+  const numbers = raw.split(/[,;\s]+/).map((item) => item.replace(/\D/g, "")).filter(Boolean)
+    .map((digits) => (digits.length === 10 || digits.length === 11) ? `55${digits}` : digits)
+    .filter((digits) => /^55\d{10,11}$/.test(digits));
+  return new Set(numbers.map(canonicalPhone));
+}
+
 /** "MARIA DA SILVA" → "Maria". Nome de empresa (LTDA, ME, EIRELI…) vira "cliente". */
 export function firstName(name: string): string {
   const clean = name.trim();

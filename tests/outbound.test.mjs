@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  BILLING_STAGES, TEMPLATES, canonicalPhone, firstName, isOptIn, isOptOut, templatePayload, whatsappNumber,
+  BILLING_STAGES, TEMPLATES, canonicalPhone, firstName, isOptIn, isOptOut, parseOnlyTo, templatePayload, whatsappNumber,
 } from "../lib/platform/outbound-shared.ts";
 import { MemoryCursorStore, MemoryOutboundRepository, renderTemplate, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "../lib/platform/outbound-service.ts";
 
@@ -196,4 +196,18 @@ test("pesquisa pós-atendimento: 45 min depois de resolvido, com o protocolo, no
 
 test("o texto gravado na conversa é o modelo com as variáveis preenchidas", () => {
   assert.equal(renderTemplate(TEMPLATES.welcome.body, ["Ana"]), "Olá, Ana! Ficamos felizes por você ter escolhido a BB NET como seu provedor de internet. Seu cadastro foi concluído. Receba as nossas boas-vindas! 💚");
+});
+
+test("trava de teste: com ou sem o 55; preenchida só com número inválido não libera para todos", async () => {
+  assert.equal(parseOnlyTo(undefined), undefined);
+  assert.equal(parseOnlyTo("  "), undefined, "vazia = sem trava");
+  assert.deepEqual([...parseOnlyTo("5579999151289, 79999151289,557999377530")], ["5579999151289", "5579999151289", "5579999377530"].filter((v, i, a) => a.indexOf(v) === i));
+  const invalida = parseOnlyTo("999");
+  assert.equal(invalida.size, 0);
+  const novos = [contato("21801", { createdAt: "2026-11-18 09:00:00" })];
+  const { run, enviados, cursor } = welcomeCenario(novos);
+  cursor.value = 21800;
+  const report = await run({ onlyTo: invalida });
+  assert.equal(enviados.length, 0, "número digitado errado: ninguém recebe");
+  assert.equal(report.stages.welcome.skipped.fora_do_teste, 1);
 });
