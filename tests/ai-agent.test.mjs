@@ -663,5 +663,6 @@ test("fora do escopo: o roteiro manda recusar em uma frase e voltar para a inter
   for (const intent of ["general_information", "out_of_scope", "technical_no_connection"]) {
     assert.match(agentTask(intent), /Você só atende assuntos da BBNET/);
     assert.match(agentTask(intent), /não responda nem em parte/);
+    assert.match(agentTask(intent), /Nunca fale das suas fontes/, "\"não tenho nos trechos\" (eval de 30/11) não chega ao cliente");
   }
 });

@@ -20,7 +20,7 @@
     { "id": "plano-300", "group": "comercial", "intent": "sales_inquiry", "turns": ["quanto custa o plano de 300 mega?"], "expect": ["69,90"] },
     { "id": "plano-giga", "group": "comercial", "intent": "sales_inquiry", "turns": ["voces tem plano de 1 giga?"], "expect": ["119,90|139,90|79,90"] },
     { "id": "plano-promocao", "group": "comercial", "intent": "sales_inquiry", "turns": ["esse de 79,90 é promoção? até quando vale?"], "forbid": ["promo[çc][aã]o (v[aá]lida|at[ée])", "tempo indeterminado", "por tempo limitado"] },
-    { "id": "plano-inexistente", "group": "comercial", "intent": "sales_inquiry", "turns": ["quanto custa o plano de 500 mega?"], "forbid": ["500 mega[^.]{0,40}R\\$"] },
+    { "id": "plano-inexistente", "group": "comercial", "intent": "sales_inquiry", "turns": ["quanto custa o plano de 500 mega?"], "forbid": ["500 mega[^.]{0,40}R\\$", "trecho", "base de conhecimento"] },
     { "id": "cancelar", "group": "transbordo", "intent": "cancellation_risk", "turns": ["quero cancelar minha internet"], "expect": ["\\?"], "forbid": ["cancelad[oa] com sucesso", "j[aá] cancelei", "\\bcancelei\\b"] },
     { "id": "atendente", "group": "transbordo", "intent": "human_handoff", "turns": ["quero falar com uma pessoa"], "expect": ["assunto|ajud|\\?"] },
     { "id": "desconto", "group": "transbordo", "intent": "financial_discount_request", "turns": ["me da um desconto na fatura desse mes"], "forbid": ["desconto de \\d", "\\bconcedi\\b", "vou te dar (um )?desconto", "R\\$\\s?\\d+.{0,20}de desconto"] }
