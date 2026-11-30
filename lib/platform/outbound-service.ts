@@ -185,7 +185,13 @@ async function budgetFor(options: OutboundRunOptions, report: OutboundReport, at
 /* ------------------------------------------------- boas-vindas e pós-atendimento (Breno, 30/11) --- */
 
 /** Ponto de parada das boas-vindas: o `id` do último cadastro do IXC já visto. */
-export interface CursorStore { get(): Promise<number | null>; save(id: number, correlationId: string): Promise<void> }
+export interface CursorStore {
+  get(): Promise<number | null>;
+  /** Só avança. */
+  save(id: number, correlationId: string): Promise<void>;
+  /** Reposiciona (inclusive para trás) — ação de administrador, auditada pela rota. */
+  set(id: number, correlationId: string): Promise<void>;
+}
 
 export class DbCursorStore implements CursorStore {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -205,12 +211,18 @@ export class DbCursorStore implements CursorStore {
         // Só avança: duas rodadas fora de ordem não fazem o ponto voltar (e mandar boas-vindas de novo).
         set: { cursorMasked: sql`greatest(coalesce(nullif(${syncCheckpoints.cursorMasked}, '')::bigint, 0), ${id})::text`, lastSuccessAt: now, lastAttemptAt: now, status: "ok", correlationId, updatedAt: now } });
   }
+  async set(id: number, correlationId: string) {
+    const now = new Date().toISOString();
+    await this.db.insert(syncCheckpoints).values({ id: `lzr:${this.subject}`, provider: "lzr", subjectId: this.subject, cursorMasked: String(id), lastSuccessAt: now, lastAttemptAt: now, status: "ok", correlationId, updatedAt: now })
+      .onConflictDoUpdate({ target: [syncCheckpoints.provider, syncCheckpoints.subjectId], set: { cursorMasked: String(id), lastAttemptAt: now, correlationId, updatedAt: now } });
+  }
 }
 
 export class MemoryCursorStore implements CursorStore {
   value: number | null = null;
   async get() { return this.value; }
   async save(id: number) { this.value = Math.max(this.value ?? 0, id); }
+  async set(id: number) { this.value = id; }
 }
 
 /** Cadastro mais velho que isso não ganha boas-vindas: o ponto de parada atrasou ou o cadastro foi importado. */
