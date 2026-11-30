@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   BILLING_STAGES, TEMPLATES, canonicalPhone, firstName, isOptIn, isOptOut, templatePayload, whatsappNumber,
 } from "../lib/platform/outbound-shared.ts";
-import { MemoryOutboundRepository, runBillingReminders, runNetworkNotices } from "../lib/platform/outbound-service.ts";
+import { MemoryCursorStore, MemoryOutboundRepository, renderTemplate, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "../lib/platform/outbound-service.ts";
 
 /** Cobrança e avisos de rede que a BBNET manda primeiro, por modelo aprovado da Meta. */
 
@@ -124,4 +124,76 @@ test("avisos de rede: começo para o bairro, normalização só para quem foi av
   const antes = enviados.length;
   await runNetworkNotices({ ...opts, incidents: [distante] });
   assert.equal(enviados.length, antes, "manutenção daqui a uma semana ainda não avisa");
+});
+
+/* ------------------------------------------------- boas-vindas e pós-atendimento (Breno, 30/11) --- */
+
+function welcomeCenario(customers, latest = 21800) {
+  const repository = new MemoryOutboundRepository();
+  const cursor = new MemoryCursorStore();
+  const enviados = [];
+  const provider = {
+    listOpenInvoicesDue: async () => ({ items: [], total: 0 }), listCustomerContacts: async () => [], listCustomersInNeighborhood: async () => ({ items: [], total: 0 }),
+    latestCustomerId: async () => latest,
+    listCustomersCreatedAfter: async (lastId) => customers.filter((customer) => Number(customer.id) > lastId),
+  };
+  const send = async (input) => { enviados.push(input); return { ok: true, messageId: `wamid.${enviados.length}` }; };
+  const run = (extra = {}) => runWelcomeMessages({ provider, repository, cursor, send, dryRun: false, maxSends: 100, dailyCap: 900, correlationId: "c", now: () => DIA, ...extra });
+  return { run, enviados, cursor, repository };
+}
+
+test("boas-vindas: a primeira rodada só marca o ponto (a base antiga não recebe nada); depois, uma por cadastro novo", async () => {
+  const novos = [contato("21801", { name: "DAVID TELES", createdAt: "2026-11-18 09:30:00" }), contato("21802", { name: "MARIA LIMA", createdAt: "2026-11-10" })];
+  const { run, enviados, cursor } = welcomeCenario(novos);
+  const primeira = await run();
+  assert.equal(enviados.length, 0);
+  assert.equal(cursor.value, 21800, "ponto no cadastro mais novo");
+  const segunda = await run();
+  assert.deepEqual(enviados.map((item) => [item.name, item.bodyParams]), [["bbnet_boas_vindas_cadastro_v1", ["David"]]]);
+  assert.equal(segunda.stages.welcome.skipped.cadastro_antigo, 1, "cadastro de 8 dias atrás não ganha boas-vindas");
+  assert.equal(cursor.value, 21802, "o ponto avança até o último lido");
+  await run();
+  assert.equal(enviados.length, 1, "não repete");
+  assert.equal(primeira.stages.welcome.skipped.ponto_inicial_marcado, 1);
+});
+
+test("boas-vindas: fora do horário não envia nem avança o ponto; a trava de teste só deixa passar o número liberado", async () => {
+  const novos = [contato("21801", { createdAt: "2026-11-18 09:00:00" }), contato("21802", { createdAt: "2026-11-18 09:10:00" })];
+  const { run, enviados, cursor } = welcomeCenario(novos);
+  cursor.value = 21800;
+  await run({ now: () => new Date("2026-11-18T02:00:00Z") });
+  assert.equal(enviados.length, 0);
+  assert.equal(cursor.value, 21800);
+  const report = await run({ onlyTo: new Set([canonicalPhone(whatsappNumber(novos[1].mobile))]) });
+  assert.equal(enviados.length, 1);
+  assert.equal(enviados[0].to, whatsappNumber(novos[1].mobile));
+  assert.equal(report.stages.welcome.skipped.fora_do_teste, 1);
+});
+
+test("pesquisa pós-atendimento: 45 min depois de resolvido, com o protocolo, no número da conversa — uma por semana", async () => {
+  const repository = new MemoryOutboundRepository();
+  const enviados = [];
+  const gravadas = [];
+  const send = async (input) => { enviados.push(input); return { ok: true, messageId: `wamid.${enviados.length}` }; };
+  const provider = { listCustomerContacts: async (ids) => ids.map((id) => contato(id, { name: "DAVID TELES DOS SANTOS" })) };
+  const minutos = (m) => new Date(DIA.getTime() - m * 60_000).toISOString();
+  const tickets = [
+    { id: "t1", conversationId: "557998422285", protocol: "20261118000001", closedAt: minutos(60), ixcCustomerId: "21855", reopened: false },
+    { id: "t2", conversationId: "5579911112222", protocol: "20261118000002", closedAt: minutos(20), ixcCustomerId: null, reopened: false },
+    { id: "t3", conversationId: "5579933334444", protocol: "20261118000003", closedAt: minutos(90), ixcCustomerId: null, reopened: true },
+    { id: "t4", conversationId: "557998422285", protocol: "20261118000004", closedAt: minutos(50), ixcCustomerId: "21855", reopened: false },
+  ];
+  const run = () => runAfterServiceSurvey({ provider, repository, send, tickets, dryRun: false, maxSends: 100, dailyCap: 900, correlationId: "c", now: () => DIA,
+    onSent: async (input) => { gravadas.push(input); } });
+  const report = await run();
+  assert.deepEqual(enviados.map((item) => [item.to, item.name, item.bodyParams]), [["5579998422285", "bbnet_pos_atendimento_v1", ["David", "20261118000001"]]]);
+  assert.equal(report.stages.after_service.skipped.voltou_a_falar, 1);
+  assert.equal(report.stages.after_service.skipped.pesquisa_recente, 1, "o segundo atendimento do mesmo número na semana não ganha outra pesquisa");
+  assert.equal(gravadas[0].text, "Olá, David! Sobre o atendimento de protocolo 20261118000001, você foi bem atendido e ficou tudo certo?");
+  await run();
+  assert.equal(enviados.length, 1, "não repete");
+});
+
+test("o texto gravado na conversa é o modelo com as variáveis preenchidas", () => {
+  assert.equal(renderTemplate(TEMPLATES.welcome.body, ["Ana"]), "Olá, Ana! Ficamos felizes por você ter escolhido a BB NET como seu provedor de internet. Seu cadastro foi concluído. Receba as nossas boas-vindas! 💚");
 });
