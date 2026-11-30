@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import { supportTickets } from "../../db/schema.ts";
 import { REPLY_WINDOW_MS } from "./conversation-state-shared.ts";
 import { diagnoseConnection, type ConnectionDiagnosis, type DiagnosisInput } from "./connection-diagnosis-shared.ts";
@@ -751,6 +751,13 @@ export class DbTicketRepository implements TicketRepository {
     return rows[0] ? toTicket(rows[0]) : undefined;
   }
 
+  /** Atendimentos resolvidos (não os fechados por inatividade) desde `sinceIso`: a pesquisa pós-atendimento sai deles. */
+  async resolvedSince(channel: string, sinceIso: string): Promise<TicketRow[]> {
+    const rows: Row[] = await this.db.select().from(supportTickets)
+      .where(and(eq(supportTickets.channel, channel), eq(supportTickets.status, "closed"), eq(supportTickets.closedReason, "resolved"), gte(supportTickets.closedAt, sinceIso)))
+      .orderBy(asc(supportTickets.closedAt)).limit(200);
+    return rows.map(toTicket);
+  }
   async latest(channel: string, conversationId: string) {
     const rows: Row[] = await this.db.select().from(supportTickets)
       .where(and(eq(supportTickets.channel, channel), eq(supportTickets.externalConversationId, conversationId)))
@@ -784,6 +791,9 @@ export class MemoryTicketRepository implements TicketRepository {
   failUpdates = false;
   async findOpen(channel: string, conversationId: string) {
     return this.tickets.find((t) => t.channel === channel && t.conversationId === conversationId && t.status === "open");
+  }
+  async resolvedSince(channel: string, sinceIso: string) {
+    return this.tickets.filter((t) => t.channel === channel && t.status === "closed" && t.closedReason === "resolved" && (t.closedAt ?? "") >= sinceIso);
   }
   async latest(channel: string, conversationId: string) {
     return [...this.tickets].reverse().find((t) => t.channel === channel && t.conversationId === conversationId);

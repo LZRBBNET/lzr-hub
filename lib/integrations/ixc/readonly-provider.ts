@@ -542,6 +542,24 @@ export class IxcReadonlyProvider {
       {oper:"=",page:Math.max(page,1),sortname:"cliente.id",gridParam:[{TB:"cliente.ativo",OP:"=",P:"S"}]});
     return {total,items:await this.toContacts(records,correlationId)};
   }
+  /**
+   * Cadastros criados depois de `lastId` (o `id` do cliente cresce com a criação, como o do contrato), do mais antigo
+   * ao mais novo, com a data de cadastro. É o gatilho das boas-vindas: pega também o cadastro feito direto no IXC, sem
+   * passar pelo funil do LZR.
+   */
+  async listCustomersCreatedAfter(lastId:number,pageSize:number,correlationId:string):Promise<Array<IxcCustomerContactDto&{createdAt:string}>>{
+    const {records}=await this.readPage("listCustomers","cliente","cliente.id",String(Math.max(lastId,0)),correlationId,Math.min(Math.max(pageSize,1),100),"",
+      {oper:">",page:1,sortname:"cliente.id",sortorder:"asc"});
+    const contacts=await this.toContacts(records,correlationId);
+    const created=new Map(records.map((raw)=>[String(raw.id),String(raw.data_cadastro??"").trim()]));
+    return contacts.map((contact)=>({...contact,createdAt:created.get(contact.id)??""}));
+  }
+  /** O cadastro mais novo do IXC: onde as boas-vindas começam na primeira vez (sem mandar para a base inteira). */
+  async latestCustomerId(correlationId:string):Promise<number|null>{
+    const {records}=await this.readPage("listCustomers","cliente","cliente.id","0",correlationId,1,"",{oper:">",page:1,sortname:"cliente.id",sortorder:"desc"});
+    const id=Number(records[0]?.id);
+    return Number.isSafeInteger(id)&&id>0?id:null;
+  }
   private async toContacts(records:Record<string,unknown>[],correlationId:string):Promise<IxcCustomerContactDto[]>{
     const codes=[...new Set(records.map((raw)=>String(raw.cidade??"").trim()).filter(Boolean))];
     const names=new Map<string,string>();

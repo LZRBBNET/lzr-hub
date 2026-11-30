@@ -3,20 +3,36 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { getDb } from "@/db";
 import { getIxcRuntime } from "@/lib/integrations/ixc/runtime";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
-import { DbOutboundRepository, runBillingReminders, runNetworkNotices } from "@/lib/platform/outbound-service";
+import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
+import { canonicalPhone } from "@/lib/platform/outbound-shared";
+import { DbTicketRepository } from "@/lib/platform/triage-service";
+import { CHANNEL_NAME, D1ChannelRepository } from "@/lib/platform/n8n-channel-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
 import { logUnauthenticatedAction } from "@/lib/platform/audit-log";
 import { authorize } from "@/lib/platform/session-guard";
 
 /**
- * Rodada de cobrança (`job: "billing"`) ou de avisos de rede (`job: "network"`).
+ * Rodada de cobrança (`job: "billing"`), avisos de rede (`job: "network"`), boas-vindas a cadastro novo
+ * (`job: "welcome"`) ou pesquisa pós-atendimento (`job: "survey"`).
  *
  * Quem dispara é o agendamento (`.github/workflows/outbound.yml`) com `x-job-secret` igual ao
  * `OUTBOUND_JOB_SECRET` do Railway. Quem administra (`users.manage`) pode chamar só com
  * `dryRun: true`: conta quantas mensagens sairiam, sem reservar nem enviar — para conferir antes
  * de ligar. Envio de verdade exige a flag do aviso (`FEATURE_BILLING_REMINDERS`,
- * `FEATURE_NETWORK_NOTICES`). A resposta só tem contagens: fica no log de cada execução.
+ * `FEATURE_NETWORK_NOTICES`, `FEATURE_WELCOME_MESSAGES`, `FEATURE_AFTER_SERVICE_SURVEY`). A resposta só tem
+ * contagens: fica no log de cada execução.
+ *
+ * `OUTBOUND_ONLY_TO` (números separados por vírgula) trava o envio nesses números: o resto conta como
+ * `fora_do_teste`. É como se testa um aviso novo sem mandar para cliente nenhum.
  */
+
+const JOBS = {
+  billing: { flag: "FEATURE_BILLING_REMINDERS", label: "cobrança" },
+  network: { flag: "FEATURE_NETWORK_NOTICES", label: "avisos de rede" },
+  welcome: { flag: "FEATURE_WELCOME_MESSAGES", label: "boas-vindas" },
+  survey: { flag: "FEATURE_AFTER_SERVICE_SURVEY", label: "pesquisa pós-atendimento" },
+} as const;
+type Job = keyof typeof JOBS;
 
 function jobAuthorized(request: Request): boolean {
   const expected = process.env.OUTBOUND_JOB_SECRET?.trim();
@@ -33,8 +49,8 @@ const positive = (value: string | undefined, fallback: number) => {
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown };
-  const job = body.job === "network" ? "network" : body.job === "billing" ? "billing" : undefined;
-  if (!job) return NextResponse.json({ error: "Informe job: billing ou network" }, { status: 400 });
+  const job = typeof body.job === "string" && body.job in JOBS ? body.job as Job : undefined;
+  if (!job) return NextResponse.json({ error: "Informe job: billing, network, welcome ou survey" }, { status: 400 });
   let dryRun = body.dryRun === true;
   if (!jobAuthorized(request)) {
     const guard = await authorize(request, "users.manage");
@@ -42,8 +58,8 @@ export async function POST(request: Request) {
     // Pela tela, só a simulação: o envio de verdade é do agendamento, com limite e horário.
     dryRun = true;
   }
-  const flag = job === "billing" ? process.env.FEATURE_BILLING_REMINDERS === "true" : process.env.FEATURE_NETWORK_NOTICES === "true";
-  if (!dryRun && !flag) return NextResponse.json({ job, skipped: `${job === "billing" ? "FEATURE_BILLING_REMINDERS" : "FEATURE_NETWORK_NOTICES"} desligada` });
+  const flag = process.env[JOBS[job].flag] === "true";
+  if (!dryRun && !flag) return NextResponse.json({ job, skipped: `${JOBS[job].flag} desligada` });
 
   const provider = getIxcRuntime().provider;
   if (!provider) return NextResponse.json({ error: "IXC indisponível" }, { status: 503 });
@@ -58,19 +74,45 @@ export async function POST(request: Request) {
     // Teto por rodada e por dia: a Meta limita as conversas que a empresa começa e cobra por mensagem.
     maxSends: positive(process.env.OUTBOUND_MAX_PER_RUN, 150),
     dailyCap: positive(process.env.OUTBOUND_DAILY_CAP, 900),
+    onlyTo: new Set((process.env.OUTBOUND_ONLY_TO ?? "").split(",").map((item) => item.replace(/\D/g, "")).filter((item) => item.length >= 12).map(canonicalPhone)),
   };
   try {
-    const report = job === "billing"
-      ? await runBillingReminders(options)
-      : await runNetworkNotices({ ...options, incidents: await new DbIncidentsRepository(db).list(50) });
+    const report = job === "billing" ? await runBillingReminders(options)
+      : job === "network" ? await runNetworkNotices({ ...options, incidents: await new DbIncidentsRepository(db).list(50) })
+      : job === "welcome" ? await runWelcomeMessages({ ...options, provider, cursor: new DbCursorStore(db, "welcome") })
+      : await surveyRun(db, options);
     if (!dryRun) {
       await logUnauthenticatedAction({
         action: `outbound.${job}`, entity: "whatsapp", result: report.stoppedBy ?? "ok", correlationId, actorNotApplicable: true,
-        reason: `Rodada de ${job === "billing" ? "cobrança" : "avisos de rede"}: ${report.sent} enviada(s)${report.stoppedBy ? `, parou por ${report.stoppedBy}` : ""}.`,
+        reason: `Rodada de ${JOBS[job].label}: ${report.sent} enviada(s)${report.stoppedBy ? `, parou por ${report.stoppedBy}` : ""}.`,
       }).catch(() => undefined);
     }
     return NextResponse.json(report);
   } catch {
     return NextResponse.json({ error: "A rodada falhou ao ler o IXC; a próxima retoma de onde parou." }, { status: 503 });
   }
+}
+
+/**
+ * A pesquisa lê os atendimentos resolvidos nas últimas horas e grava a pergunta na conversa de cada um, com o número
+ * como a Meta o entrega (o do atendimento): a resposta do cliente chega no mesmo fio, e a IA e o atendente veem a pergunta.
+ */
+async function surveyRun(db: unknown, options: Parameters<typeof runAfterServiceSurvey>[0] extends infer O ? Omit<O & object, "tickets"> : never) {
+  const tickets = new DbTicketRepository(db);
+  const since = new Date(Date.now() - SURVEY_UNTIL_HOURS * 3_600_000).toISOString();
+  const resolved = await tickets.resolvedSince(CHANNEL_NAME, since);
+  const rows = await Promise.all(resolved.map(async (ticket) => ({
+    id: ticket.id, conversationId: ticket.conversationId, protocol: ticket.protocol, closedAt: ticket.closedAt, ixcCustomerId: ticket.ixcCustomerId,
+    // O cliente voltou a falar depois de resolvido: já há um atendimento mais novo, a pesquisa não faz sentido.
+    reopened: (await tickets.latest(CHANNEL_NAME, ticket.conversationId).catch(() => undefined))?.id !== ticket.id,
+  })));
+  const conversationOf = new Map(rows.map((row) => [canonicalPhone(row.conversationId), row.conversationId]));
+  const channel = new D1ChannelRepository(db);
+  return runAfterServiceSurvey({
+    ...options, tickets: rows,
+    onSent: async ({ phone, text, messageId }) => {
+      const conversationId = conversationOf.get(phone);
+      if (conversationId) await channel.saveMessages(CHANNEL_NAME, conversationId, [{ role: "agent", content: text, sentBy: "ia", ...(messageId ? { externalMessageId: messageId } : {}) }]);
+    },
+  });
 }

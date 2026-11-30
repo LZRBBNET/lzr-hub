@@ -17,10 +17,12 @@ on:
     - cron: "0 12-20 * * 1-6"
     # Avisos de rede: a cada 15 minutos, das 08h às 20h de Brasília, todos os dias.
     - cron: "*/15 11-23 * * *"
+    # Boas-vindas a cadastro novo e pesquisa pós-atendimento: a cada 15 minutos (deslocado dos avisos), 08h às 20h.
+    - cron: "7,22,37,52 11-23 * * *"
   workflow_dispatch:
     inputs:
       job:
-        description: "billing ou network"
+        description: "billing, network, welcome ou survey"
         required: true
         default: "billing"
 
@@ -46,15 +48,18 @@ jobs:
             echo "::error::Segredo OUTBOUND_JOB_SECRET não cadastrado neste repositório."
             exit 1
           fi
-          job="${MANUAL_JOB:-billing}"
-          if [ "$SCHEDULE" = "*/15 11-23 * * *" ]; then job="network"; fi
-          status=$(curl -sS -o resposta.json -w "%{http_code}" --max-time 300 \
-            -X POST "$LZR_HUB_URL/api/jobs/outbound" \
-            -H "content-type: application/json" \
-            -H "x-job-secret: $JOB_SECRET" \
-            -d "{\"job\":\"$job\"}")
-          cat resposta.json; echo
-          if [ "$status" != "200" ]; then
-            echo "::error::A rodada ($job) respondeu HTTP $status."
-            exit 1
-          fi
+          jobs="${MANUAL_JOB:-billing}"
+          if [ "$SCHEDULE" = "*/15 11-23 * * *" ]; then jobs="network"; fi
+          if [ "$SCHEDULE" = "7,22,37,52 11-23 * * *" ]; then jobs="welcome survey"; fi
+          for job in $jobs; do
+            status=$(curl -sS -o resposta.json -w "%{http_code}" --max-time 300 \
+              -X POST "$LZR_HUB_URL/api/jobs/outbound" \
+              -H "content-type: application/json" \
+              -H "x-job-secret: $JOB_SECRET" \
+              -d "{\"job\":\"$job\"}")
+            cat resposta.json; echo
+            if [ "$status" != "200" ]; then
+              echo "::error::A rodada ($job) respondeu HTTP $status."
+              exit 1
+            fi
+          done

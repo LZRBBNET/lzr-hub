@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gte, sql } from "drizzle-orm";
-import { outboundMessages, whatsappOptOuts } from "../../db/schema.ts";
+import { outboundMessages, syncCheckpoints, whatsappOptOuts } from "../../db/schema.ts";
 import type { IxcCustomerContactDto, IxcDueInvoiceDto } from "../integrations/ixc/types.ts";
 import type { SendResult } from "../integrations/meta/cloud-client.ts";
 import type { NetworkIncidentRow } from "./incidents-service.ts";
@@ -35,6 +35,8 @@ export interface OutboundRepository {
   /** Clientes que já receberam este aviso desta referência — a normalização vai só para eles. */
   recipients(kind: string, refId: string): Promise<Array<{ customerId: string; phone: string }>>;
   sentSince(isoDate: string): Promise<number>;
+  /** Já saiu este tipo de aviso para este número desde `isoDate`? (pesquisa: uma por semana por número). */
+  sentToPhoneSince(kind: string, phone: string, isoDate: string): Promise<boolean>;
   isOptedOut(phone: string): Promise<boolean>;
   setOptOut(phone: string, out: boolean, source: string): Promise<void>;
 }
@@ -62,6 +64,11 @@ export class DbOutboundRepository implements OutboundRepository {
       .where(and(eq(outboundMessages.status, "sent"), gte(outboundMessages.createdAt, isoDate)));
     return Number(rows[0]?.total ?? 0);
   }
+  async sentToPhoneSince(kind: string, phone: string, isoDate: string) {
+    const rows = await this.db.select({ id: outboundMessages.id }).from(outboundMessages)
+      .where(and(eq(outboundMessages.kind, kind), eq(outboundMessages.phone, phone), eq(outboundMessages.status, "sent"), gte(outboundMessages.createdAt, isoDate))).limit(1);
+    return rows.length > 0;
+  }
   async isOptedOut(phone: string) {
     const rows = await this.db.select({ phone: whatsappOptOuts.phone }).from(whatsappOptOuts).where(eq(whatsappOptOuts.phone, phone)).limit(1);
     return rows.length > 0;
@@ -87,6 +94,7 @@ export class MemoryOutboundRepository implements OutboundRepository {
   }
   async recipients(kind: string, refId: string) { return this.rows.filter((row) => row.kind === kind && row.refId === refId && row.status === "sent").map(({ customerId, phone }) => ({ customerId, phone })); }
   async sentSince(isoDate: string) { return this.rows.filter((row) => row.status === "sent" && row.createdAt >= isoDate).length; }
+  async sentToPhoneSince(kind: string, phone: string, isoDate: string) { return this.rows.some((row) => row.kind === kind && row.phone === phone && row.status === "sent" && row.createdAt >= isoDate); }
   async isOptedOut(phone: string) { return this.optOuts.has(phone); }
   async setOptOut(phone: string, out: boolean) { if (out) this.optOuts.add(phone); else this.optOuts.delete(phone); }
 }
@@ -111,6 +119,13 @@ export interface OutboundRunOptions {
   dailyCap: number;
   correlationId: string;
   now?: () => Date;
+  /**
+   * Trava de teste (`OUTBOUND_ONLY_TO`): com números aqui, só eles recebem — o resto conta como `fora_do_teste` e nem
+   * é reservado. É o "destino travado no 7530" do teste das boas-vindas e da pesquisa.
+   */
+  onlyTo?: ReadonlySet<string>;
+  /** A mensagem que saiu também entra na conversa (Atendimentos), para o atendente e a IA verem o que o cliente recebeu. */
+  onSent?: (input: { phone: string; text: string; messageId: string | null; kind: string }) => Promise<void>;
 }
 
 export interface OutboundReport {
@@ -123,6 +138,8 @@ export interface OutboundReport {
 }
 
 const bump = (map: Record<string, number>, key: string) => { map[key] = (map[key] ?? 0) + 1; };
+/** O texto que o cliente recebeu: o corpo do modelo com as variáveis preenchidas. */
+export const renderTemplate = (body: string, params: string[]) => body.replace(/\{\{(\d+)\}\}/g, (_match, n) => params[Number(n) - 1] ?? "");
 /** A Meta disse que o limite acabou: parar a rodada inteira, não insistir mensagem por mensagem. */
 const metaStop = (result: SendResult) => !result.ok && (result.kind === "rate_limited" || result.metaCode === 131048 || result.metaCode === 131049);
 
@@ -135,6 +152,7 @@ async function deliverAll(options: OutboundRunOptions, report: OutboundReport, s
     const phone = whatsappNumber(delivery.contact.whatsapp, delivery.contact.mobile);
     if (!delivery.contact.active) { bump(stats.skipped, "cliente_inativo"); continue; }
     if (!phone) { bump(stats.skipped, "sem_celular"); continue; }
+    if (options.onlyTo?.size && !options.onlyTo.has(canonicalPhone(phone))) { bump(stats.skipped, "fora_do_teste"); continue; }
     if (await options.repository.isOptedOut(canonicalPhone(phone))) { bump(stats.skipped, "pediu_para_sair"); continue; }
     if (options.dryRun) { stats.sent++; continue; }
     if (budget.left <= 0) return false;
@@ -143,7 +161,11 @@ async function deliverAll(options: OutboundRunOptions, report: OutboundReport, s
     if (!await options.repository.reserve(entry)) { bump(stats.skipped, "ja_enviado"); continue; }
     const result = await options.send({ to: phone, name: template.name, language: TEMPLATE_LANGUAGE, bodyParams: delivery.params });
     await options.repository.finish(entry, result.ok ? "sent" : "failed", result.ok ? result.messageId : null, result.ok ? null : result.reason.slice(0, 240)).catch(() => undefined);
-    if (result.ok) { stats.sent++; report.sent++; budget.left--; continue; }
+    if (result.ok) {
+      stats.sent++; report.sent++; budget.left--;
+      await options.onSent?.({ phone: canonicalPhone(phone), text: renderTemplate(template.body, delivery.params), messageId: result.messageId ?? null, kind: delivery.kind }).catch(() => undefined);
+      continue;
+    }
     bump(stats.skipped, `meta_${result.kind}`);
     if (metaStop(result)) { report.stoppedBy = "meta_limit"; return false; }
   }
@@ -160,6 +182,124 @@ async function budgetFor(options: OutboundRunOptions, report: OutboundReport, at
 }
 
 /** Lembrete 3 dias antes, vence hoje, 1 dia de atraso e véspera do bloqueio (7 dias). */
+/* ------------------------------------------------- boas-vindas e pós-atendimento (Breno, 30/11) --- */
+
+/** Ponto de parada das boas-vindas: o `id` do último cadastro do IXC já visto. */
+export interface CursorStore { get(): Promise<number | null>; save(id: number, correlationId: string): Promise<void> }
+
+export class DbCursorStore implements CursorStore {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly db: any;
+  private readonly subject: string;
+  constructor(db: unknown, subject: string) { this.db = db; this.subject = subject; }
+  async get() {
+    const rows = await this.db.select({ cursor: syncCheckpoints.cursorMasked }).from(syncCheckpoints)
+      .where(and(eq(syncCheckpoints.provider, "lzr"), eq(syncCheckpoints.subjectId, this.subject))).limit(1);
+    const value = Number(rows[0]?.cursor);
+    return rows[0] && Number.isFinite(value) ? value : null;
+  }
+  async save(id: number, correlationId: string) {
+    const now = new Date().toISOString();
+    await this.db.insert(syncCheckpoints).values({ id: `lzr:${this.subject}`, provider: "lzr", subjectId: this.subject, cursorMasked: String(id), lastSuccessAt: now, lastAttemptAt: now, status: "ok", correlationId, updatedAt: now })
+      .onConflictDoUpdate({ target: [syncCheckpoints.provider, syncCheckpoints.subjectId],
+        // Só avança: duas rodadas fora de ordem não fazem o ponto voltar (e mandar boas-vindas de novo).
+        set: { cursorMasked: sql`greatest(coalesce(nullif(${syncCheckpoints.cursorMasked}, '')::bigint, 0), ${id})::text`, lastSuccessAt: now, lastAttemptAt: now, status: "ok", correlationId, updatedAt: now } });
+  }
+}
+
+export class MemoryCursorStore implements CursorStore {
+  value: number | null = null;
+  async get() { return this.value; }
+  async save(id: number) { this.value = Math.max(this.value ?? 0, id); }
+}
+
+/** Cadastro mais velho que isso não ganha boas-vindas: o ponto de parada atrasou ou o cadastro foi importado. */
+export const WELCOME_MAX_AGE_DAYS = 3;
+const WELCOME_PER_RUN = 50;
+
+/**
+ * Boas-vindas a cada cadastro novo do IXC, feito pelo funil do LZR ou direto no IXC. A primeira rodada só marca o
+ * cadastro mais novo como ponto de partida: a base que já existia não recebe nada. Depois, cada rodada lê os cadastros
+ * criados desde o ponto, manda uma mensagem por cliente (`welcome`, referência = o próprio cadastro) e avança o ponto
+ * até o último lido — se a rodada parar no meio (teto, horário, limite da Meta), a próxima continua de onde parou.
+ */
+export async function runWelcomeMessages(options: OutboundRunOptions & { provider: OutboundProvider & WelcomeProvider; cursor: CursorStore }): Promise<OutboundReport> {
+  const at = (options.now ?? (() => new Date()))();
+  const report: OutboundReport = { job: "welcome", dryRun: options.dryRun, stages: {}, sent: 0 };
+  const start = await options.cursor.get();
+  if (start === null) {
+    const latest = await options.provider.latestCustomerId(options.correlationId);
+    if (latest !== null && !options.dryRun) await options.cursor.save(latest, options.correlationId);
+    report.stages.welcome = { candidates: 0, sent: 0, skipped: { ponto_inicial_marcado: 1 } };
+    return report;
+  }
+  const budget = await budgetFor(options, report, at);
+  if (!budget) return report;
+  const created = await options.provider.listCustomersCreatedAfter(start, WELCOME_PER_RUN, options.correlationId);
+  const stats = report.stages.welcome ??= { candidates: 0, sent: 0, skipped: {} };
+  for (const customer of created) {
+    const createdAt = Date.parse(String(customer.createdAt).replace(" ", "T") + (customer.createdAt.length <= 10 ? "T12:00:00-03:00" : "-03:00"));
+    const old = !Number.isFinite(createdAt) || at.getTime() - createdAt > WELCOME_MAX_AGE_DAYS * 86_400_000;
+    if (old) { stats.candidates++; bump(stats.skipped, "cadastro_antigo"); }
+    else if (!await deliverAll(options, report, "welcome", [{ kind: "welcome", refId: customer.id, contact: customer, template: "welcome", params: [firstName(customer.name)] }], budget)) {
+      report.stoppedBy ??= "max_per_run";
+      return report;
+    }
+    if (!options.dryRun) await options.cursor.save(Number(customer.id), options.correlationId);
+  }
+  return report;
+}
+
+export interface WelcomeProvider {
+  listCustomersCreatedAfter(lastId: number, pageSize: number, correlationId: string): Promise<Array<IxcCustomerContactDto & { createdAt: string }>>;
+  latestCustomerId(correlationId: string): Promise<number | null>;
+}
+
+/** Atendimento resolvido, do jeito que a pesquisa precisa. */
+export interface ResolvedTicket { id: string; conversationId: string; protocol: string | null; closedAt: string | null; ixcCustomerId: string | null; reopened: boolean }
+
+/** A pesquisa sai 45 minutos depois de resolver, e não depois de 6 horas (aí a pergunta já não faz sentido). */
+export const SURVEY_AFTER_MINUTES = 45;
+export const SURVEY_UNTIL_HOURS = 6;
+/** Uma pesquisa por número a cada 7 dias: quem fala muito com o suporte não é perguntado a cada atendimento. */
+export const SURVEY_EVERY_DAYS = 7;
+
+/**
+ * Pesquisa pós-atendimento: "você foi bem atendido e ficou tudo certo?" com o protocolo, para cada atendimento
+ * resolvido (pela equipe ou pela IA) entre 45 minutos e 6 horas atrás. Vai para o número da conversa — quem foi
+ * atendido —, não para o telefone do cadastro. Não sai se o cliente voltou a falar depois (já há outro atendimento
+ * aberto) nem se o número recebeu pesquisa nos últimos 7 dias.
+ */
+export async function runAfterServiceSurvey(options: OutboundRunOptions & { tickets: ResolvedTicket[] }): Promise<OutboundReport> {
+  const at = (options.now ?? (() => new Date()))();
+  const report: OutboundReport = { job: "survey", dryRun: options.dryRun, stages: {}, sent: 0 };
+  const budget = await budgetFor(options, report, at);
+  if (!budget) return report;
+  const stats = report.stages.after_service ??= { candidates: 0, sent: 0, skipped: {} };
+  const due = options.tickets.filter((ticket) => {
+    const closed = Date.parse(ticket.closedAt ?? "");
+    return Number.isFinite(closed) && at.getTime() - closed >= SURVEY_AFTER_MINUTES * 60_000 && at.getTime() - closed <= SURVEY_UNTIL_HOURS * 3_600_000;
+  });
+  const ids = [...new Set(due.map((ticket) => ticket.ixcCustomerId).filter((id): id is string => !!id))];
+  const names = new Map<string, string>();
+  for (let start = 0; start < ids.length; start += 200) {
+    for (const contact of await options.provider.listCustomerContacts(ids.slice(start, start + 200), options.correlationId)) names.set(contact.id, contact.name);
+  }
+  const weekAgo = new Date(at.getTime() - SURVEY_EVERY_DAYS * 86_400_000).toISOString();
+  for (const ticket of due) {
+    if (!ticket.protocol) { stats.candidates++; bump(stats.skipped, "sem_protocolo"); continue; }
+    if (ticket.reopened) { stats.candidates++; bump(stats.skipped, "voltou_a_falar"); continue; }
+    const phone = canonicalPhone(ticket.conversationId);
+    if (await options.repository.sentToPhoneSince("after_service", phone, weekAgo)) { stats.candidates++; bump(stats.skipped, "pesquisa_recente"); continue; }
+    const contact: IxcCustomerContactDto = { id: ticket.ixcCustomerId ?? `wa:${phone}`, name: names.get(ticket.ixcCustomerId ?? "") ?? "", mobile: phone, whatsapp: phone, active: true, neighborhood: "", city: "" };
+    if (!await deliverAll(options, report, "after_service", [{ kind: "after_service", refId: ticket.id, contact, template: "afterService", params: [firstName(contact.name), ticket.protocol] }], budget)) {
+      report.stoppedBy ??= "max_per_run";
+      return report;
+    }
+  }
+  return report;
+}
+
 export async function runBillingReminders(options: OutboundRunOptions): Promise<OutboundReport> {
   const at = (options.now ?? (() => new Date()))();
   const report: OutboundReport = { job: "billing", dryRun: options.dryRun, stages: {}, sent: 0 };
