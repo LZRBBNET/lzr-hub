@@ -211,3 +211,15 @@ test("trava de teste: com ou sem o 55; preenchida só com número inválido não
   assert.equal(enviados.length, 0, "número digitado errado: ninguém recebe");
   assert.equal(report.stages.welcome.skipped.fora_do_teste, 1);
 });
+
+test("reenvio: solta a reserva do aviso que não chegou; entregue ou lido fica", async () => {
+  const repository = new MemoryOutboundRepository();
+  const entry = { kind: "welcome", refId: "45445", customerId: "45445", phone: "5579999151289", template: "bbnet_boas_vindas_cadastro_v1" };
+  await repository.reserve(entry);
+  await repository.finish(entry, "failed", "wamid.1", "Número sem WhatsApp");
+  assert.equal(await repository.release("welcome", "45445", "45445"), true);
+  assert.equal(await repository.reserve(entry), true, "a próxima rodada reserva de novo");
+  await repository.finish(entry, "delivered", "wamid.2", null);
+  assert.equal(await repository.release("welcome", "45445", "45445"), false, "entregue não reenvia");
+  assert.equal((await repository.recent(5))[0].status, "delivered");
+});

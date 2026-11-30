@@ -48,9 +48,20 @@ const positive = (value: string | undefined, fallback: number) => {
 };
 
 export async function POST(request: Request) {
-  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown; startAfterId?: unknown };
+  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown; startAfterId?: unknown; resendCustomerId?: unknown };
   // Reposiciona o ponto das boas-vindas (ex.: o cadastro de teste foi criado antes da 1ª rodada, que o marcou como ponto).
   // Só quem administra; nada é enviado aqui. Repetição não acontece: o ledger guarda quem já recebeu.
+  // Reenvio das boas-vindas de um cadastro cuja mensagem não chegou: solta a reserva (só se não foi entregue).
+  if (body.job === "welcome" && body.resendCustomerId !== undefined) {
+    const guard = await authorize(request, "users.manage");
+    if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
+    const customerId = String(body.resendCustomerId);
+    if (!/^[1-9]\d{0,31}$/.test(customerId)) return NextResponse.json({ error: "resendCustomerId inválido" }, { status: 400 });
+    const released = await new DbOutboundRepository(await getDb()).release("welcome", customerId, customerId);
+    await logUnauthenticatedAction({ action: "outbound.welcome.resend", entity: `customer:${customerId}`, result: released ? "ok" : "nada_a_soltar", correlationId: randomUUID(), actor: guard.user,
+      reason: released ? `Boas-vindas do cadastro ${customerId} liberadas para reenvio na próxima rodada.` : `Nada a reenviar para o cadastro ${customerId} (já entregue ou nunca enviado).` }).catch(() => undefined);
+    return NextResponse.json({ job: "welcome", resendCustomerId: customerId, released });
+  }
   if (body.job === "welcome" && body.startAfterId !== undefined) {
     const guard = await authorize(request, "users.manage");
     if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
@@ -130,4 +141,15 @@ async function surveyRun(db: unknown, options: Parameters<typeof runAfterService
       if (conversationId) await channel.saveMessages(CHANNEL_NAME, conversationId, [{ role: "agent", content: text, sentBy: "ia", ...(messageId ? { externalMessageId: messageId } : {}) }]);
     },
   });
+}
+
+/**
+ * As últimas mensagens disparadas, com o recibo da Meta (enviada, entregue, lida ou falhou com o motivo). Só quem
+ * administra; o número sai mascarado. É como se confere um teste sem abrir o banco.
+ */
+export async function GET(request: Request) {
+  const guard = await authorize(request, "users.manage");
+  if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
+  const rows = await new DbOutboundRepository(await getDb()).recent(30);
+  return NextResponse.json({ items: rows.map((row: { phone: string }) => ({ ...row, phone: row.phone.replace(/\d(?=\d{4})/g, "*") })) });
 }
