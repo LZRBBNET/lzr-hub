@@ -18,8 +18,13 @@ test("modelos: corpo não começa nem termina com variável, exemplo para cada u
     assert.match(template.name, /^[a-z0-9_]+$/, "nome aceito pela Meta");
     const payload = templatePayload(template);
     assert.equal(payload.category, "UTILITY");
-    assert.equal(payload.components[1].text, "Para não receber estes avisos, responda SAIR");
+    if (template.optOutFooter === false) assert.ok(!payload.components.some((part) => part.type === "FOOTER"), `${template.name}: só o corpo`);
+    else assert.equal(payload.components[1].text, "Para não receber estes avisos, responda SAIR");
   }
+  // Boas-vindas e pós-atendimento (Breno, 30/11): nomes e corpo exatos do pedido, sem rodapé.
+  assert.equal(TEMPLATES.welcome.name, "bbnet_boas_vindas_cadastro_v1");
+  assert.equal(TEMPLATES.afterService.name, "bbnet_pos_atendimento_v1");
+  assert.deepEqual(templatePayload(TEMPLATES.afterService).components.map((part) => part.type), ["BODY"]);
   assert.deepEqual(BILLING_STAGES.map((stage) => stage.offsetDays), [-6, -1, 0, 3], "véspera do bloqueio (7 dias) primeiro");
 });
 
