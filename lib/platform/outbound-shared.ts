@@ -19,6 +19,11 @@ export interface TemplateDefinition {
   /** Exemplo de cada variável, na ordem — a Meta exige para aprovar. */
   example: string[];
   quickReplies?: string[];
+  /**
+   * `false` = sem o rodapé "responda SAIR". Boas-vindas e pós-atendimento (Breno, 30/11) vão só com o corpo: não são
+   * aviso recorrente, são uma mensagem por cadastro e uma por atendimento.
+   */
+  optOutFooter?: false;
 }
 
 export const TEMPLATES = {
@@ -57,6 +62,18 @@ export const TEMPLATES = {
     body: "Olá, {{1}}. A BBNET fará uma manutenção programada na rede da região de {{2}} no dia {{3}}, {{4}}. Durante esse período a internet pode ficar instável ou indisponível. Agradecemos a compreensão.",
     example: ["Maria", "Centro, Itabaiana", "25/11", "das 01h às 05h"],
   },
+  // Boas-vindas e pós-atendimento: texto do Breno (30/11), que dispara pela frente dele. Aqui só o cadastro na Meta —
+  // ninguém precisa entrar no Gerenciador do WhatsApp (que pede a 2ª etapa de quem tem o número).
+  welcome: {
+    name: "bbnet_boas_vindas_cadastro_v1", category: "UTILITY", optOutFooter: false,
+    body: "Olá, {{1}}! Ficamos felizes por você ter escolhido a BB NET como seu provedor de internet. Seu cadastro foi concluído. Receba as nossas boas-vindas! 💚",
+    example: ["Breno"],
+  },
+  afterService: {
+    name: "bbnet_pos_atendimento_v1", category: "UTILITY", optOutFooter: false,
+    body: "Olá, {{1}}! Sobre o atendimento de protocolo {{2}}, você foi bem atendido e ficou tudo certo?",
+    example: ["Breno", "20261130000001"],
+  },
 } as const satisfies Record<string, TemplateDefinition>;
 
 export type TemplateKey = keyof typeof TEMPLATES;
@@ -67,7 +84,7 @@ export function templatePayload(definition: TemplateDefinition) {
     name: definition.name, language: TEMPLATE_LANGUAGE, category: definition.category,
     components: [
       { type: "BODY", text: definition.body, example: { body_text: [definition.example] } },
-      { type: "FOOTER", text: OPT_OUT_FOOTER },
+      ...(definition.optOutFooter === false ? [] : [{ type: "FOOTER", text: OPT_OUT_FOOTER }]),
       ...(definition.quickReplies?.length ? [{ type: "BUTTONS", buttons: definition.quickReplies.map((text) => ({ type: "QUICK_REPLY", text })) }] : []),
     ],
   };
