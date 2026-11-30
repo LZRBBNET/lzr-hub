@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { getIxcRuntime } from "@/lib/integrations/ixc/runtime";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
 import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
-import { canonicalPhone } from "@/lib/platform/outbound-shared";
+import { canonicalPhone, parseOnlyTo } from "@/lib/platform/outbound-shared";
 import { DbTicketRepository } from "@/lib/platform/triage-service";
 import { CHANNEL_NAME, D1ChannelRepository } from "@/lib/platform/n8n-channel-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
     // Teto por rodada e por dia: a Meta limita as conversas que a empresa começa e cobra por mensagem.
     maxSends: positive(process.env.OUTBOUND_MAX_PER_RUN, 150),
     dailyCap: positive(process.env.OUTBOUND_DAILY_CAP, 900),
-    onlyTo: new Set((process.env.OUTBOUND_ONLY_TO ?? "").split(",").map((item) => item.replace(/\D/g, "")).filter((item) => item.length >= 12).map(canonicalPhone)),
+    onlyTo: parseOnlyTo(process.env.OUTBOUND_ONLY_TO),
   };
   try {
     const report = job === "billing" ? await runBillingReminders(options)
