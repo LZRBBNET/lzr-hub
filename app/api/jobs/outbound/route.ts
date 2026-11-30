@@ -48,7 +48,22 @@ const positive = (value: string | undefined, fallback: number) => {
 };
 
 export async function POST(request: Request) {
-  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown };
+  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown; startAfterId?: unknown };
+  // Reposiciona o ponto das boas-vindas (ex.: o cadastro de teste foi criado antes da 1ª rodada, que o marcou como ponto).
+  // Só quem administra; nada é enviado aqui. Repetição não acontece: o ledger guarda quem já recebeu.
+  if (body.job === "welcome" && body.startAfterId !== undefined) {
+    const guard = await authorize(request, "users.manage");
+    if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
+    const id = Number(body.startAfterId);
+    if (!Number.isSafeInteger(id) || id < 0) return NextResponse.json({ error: "startAfterId inválido" }, { status: 400 });
+    const correlationId = randomUUID();
+    const cursor = new DbCursorStore(await getDb(), "welcome");
+    const previous = await cursor.get();
+    await cursor.set(id, correlationId);
+    await logUnauthenticatedAction({ action: "outbound.welcome.start_point", entity: "whatsapp", result: "ok", correlationId, actor: guard.user,
+      reason: `Ponto das boas-vindas reposicionado de ${previous ?? "nenhum"} para ${id}: os cadastros com código acima de ${id} entram na próxima rodada.` }).catch(() => undefined);
+    return NextResponse.json({ job: "welcome", startAfterId: id, previous });
+  }
   const job = typeof body.job === "string" && body.job in JOBS ? body.job as Job : undefined;
   if (!job) return NextResponse.json({ error: "Informe job: billing, network, welcome ou survey" }, { status: 400 });
   let dryRun = body.dryRun === true;
