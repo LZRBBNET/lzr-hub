@@ -48,7 +48,7 @@ export interface IxcServiceOrderDto { id:string; customerId:string; contractId?:
 export interface IxcServiceDiagnosisData {
   logins: Array<{ id:string; contractId?:string; online:boolean|null; neverConnected?:boolean; active?:boolean; lastConnectedAt?:string; lastDisconnectedAt?:string; disconnectReason?:string; neighborhood?:string }>;
   contracts: Array<{ id:string; status:string; internetStatus:string; trustUnlockActive:boolean }>;
-  openServiceOrders: Array<{ id:string; status:string; subjectId?:string; openedAt?:string }>;
+  openServiceOrders: Array<{ id:string; status:string; subjectId?:string; contractId?:string; openedAt?:string }>;
   /** Sinal recebido/enviado pela ONU, em dBm; `null` = o IXC não tem leitura (ONU desligada ou sem fibra). */
   fiber?: Array<{ loginId:string; rxDbm:number|null; txDbm:number|null; readAt?:string; explicitNoSignal?:boolean }>;
 }

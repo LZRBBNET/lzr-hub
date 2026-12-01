@@ -514,7 +514,7 @@ export class IxcReadonlyProvider {
       logins:logins.filter(own).map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null,neverConnected:raw.online==="SS"||(!text(raw,"ultima_conexao_inicial")&&raw.online!=="S"),active:raw.ativo!=="N",lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
       contracts:contracts.filter(own).map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S"})),
       // "F" é finalizada; o resto ainda está na fila de alguém.
-      openServiceOrders:orders.filter((raw)=>String(raw.status??"")!=="F").map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),subjectId:text(raw,"id_assunto"),openedAt:text(raw,"data_abertura")})),
+      openServiceOrders:orders.filter((raw)=>String(raw.status??"")!=="F").map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),subjectId:text(raw,"id_assunto"),contractId:text(raw,"id_contrato_kit"),openedAt:text(raw,"data_abertura")})),
     };
   }
   /**
@@ -824,7 +824,8 @@ export class IxcReadonlyProvider {
     const row=page.records[0];
     if(!page.coverage.complete||page.coverage.total!==1||page.records.length!==1||String(row.id)!==orderId||String(row.id_cliente)!==customerId||String(row.id_contrato_kit)!==contractId||typeof row.status!=="string"||!row.status.trim())
       throw new IxcReadonlyError("IXC_OS_UNCONFIRMED");
-    return {id:orderId,customerId,contractId,status:row.status};
+    const coord=(value:unknown)=>{const raw=String(value??"").trim(); const number=raw?Number(raw.replace(",",".")):NaN; return Number.isFinite(number)?number:undefined;};
+    return {id:orderId,customerId,contractId,status:row.status,latitude:coord(row.latitude),longitude:coord(row.longitude)};
   }
   invalidate(customerId:string){this.guard.assertCustomer(customerId);this.cache.delete(customerId);}
   private async resolveCityName(cityCode:string,correlationId:string,customerId:string):Promise<string|undefined>{

@@ -56,7 +56,7 @@ const n8nPadrao = async (body) => {
   return "NAO_SEI";
 };
 
-async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false, verifiedNoConnectionFlow = false } = {}) {
+async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, visitAddress, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false, verifiedNoConnectionFlow = false } = {}) {
   const docs = new MemoryKnowledgeRepository();
   for (const [title, content] of DOCS) { const doc = await docs.create({ title, category: "geral", content }); await docs.publish(doc.id); }
   const channel = new MemoryChannelRepository();
@@ -70,9 +70,9 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   let n = 0;
   // Reproduz a rota da Meta com FEATURE_AI_AGENT: a IA fala sempre, em modo conversa.
   // `afterDispatch`: como a rota faz quando a fala é cortesia a uma mensagem que a BBNET disparou — sem triagem.
-  const receber = async (text, { afterDispatch, afterDispatchAnswered } = {}) => {
+  const receber = async (text, { afterDispatch, afterDispatchAnswered, visitPin } = {}) => {
     const wamid = `wamid.A${++n}`;
-    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true, verifiedNoConnectionFlow, internalDiagnosisOnly: verifiedNoConnectionFlow });
+    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, visitAddress, visitPin, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true, verifiedNoConnectionFlow, internalDiagnosisOnly: verifiedNoConnectionFlow });
     const auto = await metaAutoReplyOptions({
       enabled: true, states, messages: channel, claims, config: metaConfig, channel: CHANNEL_NAME,
       delivery: { begin: async () => "t", finish: async () => {}, settleUncertain: async () => {} },
@@ -845,4 +845,117 @@ test("conversa antiga no mesmo número não fecha o pedido nem entra na ficha da
   assert.equal(pedidos.length, 1);
   assert.match(pedidos[0].summary, /Melhor período: tarde/);
   assert.doesNotMatch(pedidos[0].summary, /radiador/);
+});
+
+test("mais de um contrato: consulta IXC, confirma o endereço, consulta o login exato e só então abre a OS", async () => {
+  const steps = [];
+  const proof = { contractId: "9", loginId: "1", addressKey: "fixture" };
+  const { receber, textos, chamadasN8n, historico } = await montar({
+    verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: async (_id, scoped) => {
+      steps.push(scoped ? "ixc " + scoped.contractId : "ixc todos");
+      return scoped ? verifiedFiber()() : verifiedFiber({ contracts: ["9", "10"] })();
+    },
+    visitAddress: async (_customerId, address, pin) => {
+      steps.push("confirmar endereço");
+      assert.equal(address, "[localização da visita]");
+      assert.deepEqual(pin, { latitude: -10.64, longitude: -37.5 });
+      return { ...proof, pin };
+    },
+    serviceOrder: async (input) => {
+      steps.push("abrir OS");
+      assert.equal(input.contractId, "9");
+      assert.deepEqual(input.visitAddressProof, { ...proof, pin: { latitude: -10.64, longitude: -37.5 } });
+      assert.doesNotMatch(input.summary, /10.64|37.5/);
+      return { status: "success", orderId: "302016", detail: "OK" };
+    },
+  });
+  await receber("estou sem internet");
+  assert.deepEqual(steps, ["ixc todos"]);
+  assert.match(textos()[0], /dois contratos.*endereço.*número.*localização/);
+  assert.doesNotMatch(textos()[0], /vou mandar|abri a/i);
+  await receber("[localização da visita]", { visitPin: { latitude: -10.64, longitude: -37.5 } });
+  assert.deepEqual(steps, ["ixc todos", "confirmar endereço", "ixc 9", "abrir OS"]);
+  assert.match(textos().at(-1), /Abri a O.S. nº 302016/);
+  assert.equal(chamadasN8n.length, 0);
+  assert.doesNotMatch(JSON.stringify(await historico()), /10.64|37.5/);
+});
+
+test("endereço não confirmado: pede rua e número, depois passa para o suporte sem abrir OS", async () => {
+  let writes = 0;
+  const { receber, textos, ticket } = await montar({
+    verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: verifiedFiber({ contracts: ["9", "10"] }),
+    visitAddress: async () => undefined,
+    serviceOrder: async () => { writes++; },
+  });
+  await receber("estou sem internet");
+  await receber("[localização da visita]", { visitPin: { latitude: -10.64, longitude: -37.5 } });
+  assert.match(textos().at(-1), /nome da rua e o número/);
+  await receber("perto da praça");
+  assert.match(textos().at(-1), /passar para o suporte/);
+  assert.equal(ticket().stage, "handoff");
+  assert.equal(writes, 0);
+});
+
+test("o endereço confirmado online recebe diagnóstico, não OS do outro login que caiu", async () => {
+  let writes = 0;
+  const { receber, textos, ticket } = await montar({
+    verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: (_id, proof) => proof ? verifiedFiber({ contracts: ["10"], online: true, rxDbm: -20 })()
+      : verifiedFiber({ contracts: ["9", "10"] })(),
+    visitAddress: async () => ({ contractId: "10", loginId: "2", addressKey: "fixture" }),
+    serviceOrder: async () => { writes++; },
+  });
+  await receber("estou sem internet");
+  await receber("Rua Exemplo, 48");
+  assert.match(textos().at(-1), /sinal está chegando/);
+  assert.equal(writes, 0);
+  await receber("voltou");
+  assert.match(textos().at(-1), /Que bom que voltou/);
+  assert.equal(ticket(), undefined);
+  assert.equal(writes, 0);
+});
+
+test("pin com sinal: não persiste coordenadas, pede de novo só se o cliente ainda precisar da visita", async () => {
+  const pin = { latitude: -10.64, longitude: -37.5 };
+  const proof = { contractId: "9", loginId: "1", addressKey: "fixture" };
+  const orders = [];
+  const { receber, textos, ticket } = await montar({
+    verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: (_id, scoped) => scoped ? verifiedFiber({ online: true, rxDbm: -20 })()
+      : verifiedFiber({ contracts: ["9", "10"] })(),
+    visitAddress: async (_id, _text, inboundPin) => ({ ...proof, pin: inboundPin }),
+    serviceOrder: async input => { orders.push(input); return { status: "success", orderId: "302020", detail: "OK" }; },
+  });
+  await receber("estou sem internet");
+  await receber("[localização da visita]", { visitPin: pin });
+  assert.match(textos().at(-1), /sinal está chegando/);
+  assert.deepEqual(ticket().diagnosis.visitAddressProof, proof);
+  assert.doesNotMatch(JSON.stringify(ticket()), /10.64|37.5/);
+  await receber("Reiniciei e não voltou");
+  assert.match(textos().at(-1), /compartilhar a localização de novo/);
+  assert.equal(orders.length, 0);
+  await receber("[localização da visita]", { visitPin: pin });
+  assert.equal(orders.length, 1);
+  assert.deepEqual(orders[0].visitAddressProof.pin, pin);
+  assert.match(textos().at(-1), /Abri a O.S. nº 302020/);
+  assert.doesNotMatch(JSON.stringify(ticket()), /10.64|37.5/);
+});
+
+test("localização recebida antes da pergunta não autoriza visita", async () => {
+  let lookedUpAddress = false;
+  let wrote = false;
+  const { receber, textos } = await montar({
+    verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: verifiedFiber({ contracts: ["9", "10"] }),
+    trustSentAt: () => new Date(Date.now() - 60_000).toISOString(),
+    visitAddress: async () => { lookedUpAddress = true; return { contractId: "9", loginId: "1", addressKey: "fixture" }; },
+    serviceOrder: async () => { wrote = true; },
+  });
+  await receber("estou sem internet");
+  await receber("[localização da visita]", { visitPin: { latitude: -10.64, longitude: -37.5 } });
+  assert.equal(lookedUpAddress, false);
+  assert.equal(wrote, false);
+  assert.match(textos().at(-1), /nome da rua e o número/);
 });

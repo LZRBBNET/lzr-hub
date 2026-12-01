@@ -23,7 +23,7 @@ import { transcribeAudio, transcriptionConfigFromEnv } from "@/lib/integrations/
 import { DbOutboundRepository } from "@/lib/platform/outbound-service";
 import { OPT_IN_REPLY, OPT_OUT_REPLY, canonicalPhone, dispatchedTemplateOf, isOptIn, isOptOut } from "@/lib/platform/outbound-shared";
 import { fetchPixCode } from "@/lib/integrations/ixc/write-client";
-import { DbTicketRepository, ixcDiagnose, ixcInvoiceLookup, startTriage, type TicketRow } from "@/lib/platform/triage-service";
+import { DbTicketRepository, ixcDiagnose, ixcVisitAddress, ixcInvoiceLookup, startTriage, type TicketRow } from "@/lib/platform/triage-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
 import { hasRecentProtectedTechnicalAnchor, publicGreeting, publicTechnicalQuestion } from "@/lib/platform/meta-technical-emergency";
 import { extractCurrentTechnicalPilot, matchesProtectedTechnicalConversation, protectedLaneEnabled, technicalConversationRelease, technicalPilotRoute } from "@/lib/platform/technical-conversation-pilot";
@@ -302,6 +302,16 @@ export async function POST(request: Request) {
     const trustScope = trustScopeStage({kind:message.kind,transcribed:!!storedText,senderVerified:message.canonicalSender===true,
       receiver:message.phoneNumberId,expectedReceiver:sendConfig?.phoneNumberId,id:message.messageId,sentAt:message.sentAt},Date.now());
     const officialTrustMessage = trustScope === "eligible";
+    // Não converte a localização em texto nem a habilita para ações financeiras.
+    const visitPinScope = message.kind === "location" && !!agentConfig && !publicLane &&
+      process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true" && trustScopeStage({
+        kind: "text", transcribed: false, senderVerified: message.canonicalSender === true,
+        receiver: message.phoneNumberId, expectedReceiver: sendConfig?.phoneNumberId, id: message.messageId, sentAt: message.sentAt,
+      }, Date.now()) === "eligible";
+    const waitingAddress = visitPinScope ? await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => undefined) : undefined;
+    const technicalLocation = !!(waitingAddress?.intent === "technical_no_connection" && waitingAddress.diagnosis?.visitAddressPromptAt &&
+      !waitingAddress.diagnosis.visitTroubleshooting && waitingAddress.stage !== "handoff");
+    const officialTechnicalMessage = officialTrustMessage || technicalLocation;
     // Resposta a uma mensagem que a BBNET disparou (Vinícius, 01/12/2026) não abre atendimento nem protocolo:
     // - "obrigado" ao aniversário, à pesquisa ou às boas-vindas ganha cortesia;
     // - às boas-vindas, até 3 dias depois, qualquer fala: pergunta ganha uma resposta com o aviso da OS, e depois a IA fica quieta.
@@ -318,12 +328,14 @@ export async function POST(request: Request) {
       // 20/11 ele ficava só no painel do atendente (`internalDiagnosisOnly`): a IA consultava e não podia usar o que viu.
       internalDiagnosisOnly: false,
       // Não habilita outra faixa nem altera as travas de entrega existentes.
-      verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTrustMessage &&
+      verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTechnicalMessage &&
         process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true",
+      visitAddress: provider && officialTechnicalMessage ? ixcVisitAddress(provider, correlationId) : undefined,
+      visitPin: technicalLocation ? message.visitPin : undefined,
       // Pedido técnico pronto vira OS no IXC — com auditoria de cada tentativa, inclusive a bloqueada.
       serviceOrder: agentConfig && provider ? async (input) => {
         const result = await openAiServiceOrder({
-          enabled: aiServiceOrderEnabled(), provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
+          enabled: aiServiceOrderEnabled(), requireVisitAddress: true, provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
           // Cidade → técnicos (tabela da operação, no banco): sem linha para a cidade, a OS nasce sem técnico.
           routes: new DbTechnicianRoutesRepository(db),
           open: async (order, corr) => {
@@ -331,7 +343,7 @@ export async function POST(request: Request) {
               const [owner, ticket] = await Promise.all([
                 new DbConversationStateRepository(db).get(CHANNEL_NAME, message.phone), tickets.findOpen(CHANNEL_NAME, message.phone),
               ]);
-              if (!officialTrustMessage || !botMayReply(owner) || ticket?.id !== input.ticketId ||
+              if (!officialTechnicalMessage || !botMayReply(owner) || ticket?.id !== input.ticketId ||
                   ticket.stage === "handoff" || ticket.ixcCustomerId !== input.customerId ||
                   (await lookupCustomer(message.phone))?.id !== input.customerId)
                 throw new Error("SERVICE_ORDER_SCOPE_CHANGED");
@@ -347,9 +359,9 @@ export async function POST(request: Request) {
         }
         return result;
       } : undefined,
-      trustIdentity: officialTrustMessage ? async (phone) => botMayReply(await new DbConversationStateRepository(db).get(CHANNEL_NAME, phone))
+      trustIdentity: officialTechnicalMessage ? async (phone) => botMayReply(await new DbConversationStateRepository(db).get(CHANNEL_NAME, phone))
         ? lookupCustomer(phone) : undefined : undefined,
-      trustInboundAt: officialTrustMessage ? message.sentAt : undefined,
+      trustInboundAt: officialTechnicalMessage ? message.sentAt : undefined,
       trustPromptDelivered: officialTrustMessage ? async (promptId) => {
         const lastVisible = (await channel.getHistory(CHANNEL_NAME, message.phone)).filter(row=>row.role!=="suggestion").at(-1);
         return lastVisible?.role==="agent" && lastVisible.externalMessageId===promptId &&
@@ -393,7 +405,7 @@ export async function POST(request: Request) {
     });
     // `wamid` é a chave de idempotência: a Meta reenvia o webhook quando não
     // recebe 200, e sem isso a reentrega viraria atendimento em dobro.
-    if (message.kind === "text") {
+    if (message.kind === "text" || technicalLocation) {
       if (message.text.length > MAX_MESSAGE_LENGTH) { results.push({ ignored: true, reason: "mensagem-longa" }); continue; }
       // SAIR / VOLTAR: descadastro dos avisos automáticos de fatura e rede. Não é atendimento — a IA
       // não entra, e o atendimento pelo WhatsApp continua. Reentrega do webhook não responde duas vezes.
@@ -424,7 +436,7 @@ export async function POST(request: Request) {
       }, message.phone);
       results.push(await processChannelMessage(
         channel,
-        { externalConversationId: message.phone, text: message.text, idempotencyKey: message.messageId, correlationId, storedText },
+        { externalConversationId: message.phone, text: technicalLocation ? "[localização da visita]" : message.text, idempotencyKey: message.messageId, correlationId, storedText },
         new DbSupportMetricsRepository(db),
         {
           // Com o robô de dúvidas ligado e a IA sem falar por outro caminho, `send` é só do robô: o resto segue como sugestão.

@@ -1,3 +1,4 @@
+import { confirmVisitAddress, visitAddressCandidate, type VisitAddressProof, type VisitPin } from "./visit-address-shared.ts";
 import { servicePreferences } from "../agent/service-preferences.ts";
 import { promisesPayment } from "./support-reply.ts";
 import { randomUUID } from "node:crypto";
@@ -210,7 +211,7 @@ export async function recordTriage(
 }
 
 /** Lê o IXC e devolve o diagnóstico. Injetado: a triagem não conhece o IXC, e os testes rodam sem ele. */
-export type Diagnose = (ixcCustomerId: string) => Promise<ConnectionDiagnosis>;
+export type Diagnose = (ixcCustomerId: string, confirmed?: VisitAddressProof) => Promise<ConnectionDiagnosis>;
 /** O webhook da Meta espera a resposta: o diagnóstico não pode prender a rota além disto. */
 export const DIAGNOSIS_BUDGET_MS = 6000;
 
@@ -225,11 +226,40 @@ export function ixcDiagnose(
   incidents: Pick<IncidentsRepository, "list">,
   correlationId: string,
 ): Diagnose {
-  return async (customerId) => {
+  return async (customerId, confirmed) => {
     const [data, recent] = await Promise.all([provider.getServiceDiagnosis(customerId, correlationId), incidents.list(50).catch(() => null)]);
-    const result = diagnoseConnection(data, (recent ?? []).filter((incident) => incident.status !== "resolved"));
+    const scoped = confirmed ? {
+      ...data,
+      contracts: data.contracts.filter(contract => contract.id === confirmed.contractId),
+      logins: data.logins.filter(login => login.contractId === confirmed.contractId && login.id === confirmed.loginId),
+      fiber: data.fiber?.filter(row => row.loginId === confirmed.loginId),
+      openServiceOrders: data.openServiceOrders.filter(order => !order.contractId || order.contractId === confirmed.contractId),
+    } : data;
+    if (confirmed && data.logins.filter(login => login.contractId === confirmed.contractId && login.active !== false).length !== 1)
+      scoped.logins = [];
+    const result = diagnoseConnection(scoped, (recent ?? []).filter((incident) => incident.status !== "resolved"));
     if (!recent) delete result.visitEvidence;
     return result;
+  };
+}
+
+export type VisitAddressLookup = (customerId: string, text: string, pin?: VisitPin) => Promise<VisitAddressProof | undefined>;
+type VisitAddressProvider = Pick<import("./ai-service-order.ts").AiServiceOrderDeps["provider"],
+  "listActiveContracts" | "listContractLogins" | "getServiceOrderAddressSources">;
+
+export function ixcVisitAddress(provider: VisitAddressProvider, correlationId: string): VisitAddressLookup {
+  return async (customerId, text, pin) => {
+    const active = await provider.listActiveContracts(customerId, correlationId);
+    if (!active.complete || active.ids.length < 2 || active.ids.length > 5) return undefined;
+    const candidates = await Promise.all(active.ids.map(async (contractId) => {
+      const { complete, logins } = await provider.listContractLogins(customerId, contractId, correlationId);
+      if (!complete || logins.length !== 1) return undefined;
+      const loginId = logins[0].id;
+      return visitAddressCandidate(contractId, loginId,
+        await provider.getServiceOrderAddressSources(customerId, contractId, loginId, correlationId));
+    }));
+    if (candidates.some(candidate => !candidate)) return undefined;
+    return confirmVisitAddress(candidates.filter(candidate => !!candidate), text, pin);
   };
 }
 
@@ -239,12 +269,12 @@ export function ixcDiagnose(
  * resposta ao cliente, então não atrasa o que ele recebe. Estourar o tempo ou
  * o IXC falhar só deixa o atendimento sem diagnóstico: o atendente verifica.
  */
-export async function diagnoseTicket(repository: TicketRepository, ticket: TicketRow, intent: string, diagnose: Diagnose | undefined, budgetMs = DIAGNOSIS_BUDGET_MS, refresh = false): Promise<ConnectionDiagnosis | undefined> {
+export async function diagnoseTicket(repository: TicketRepository, ticket: TicketRow, intent: string, diagnose: Diagnose | undefined, budgetMs = DIAGNOSIS_BUDGET_MS, refresh = false, confirmed?: VisitAddressProof): Promise<ConnectionDiagnosis | undefined> {
   if (!diagnose || (!refresh && ticket.diagnosis) || !DIAGNOSABLE_INTENTS.has(intent) || ticket.identification !== "identified" || !ticket.ixcCustomerId) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const diagnosis = await Promise.race([
-      diagnose(ticket.ixcCustomerId),
+      diagnose(ticket.ixcCustomerId, confirmed),
       new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), budgetMs); }),
     ]);
     if (diagnosis) await repository.update(ticket.id, { diagnosis });
@@ -547,6 +577,8 @@ export interface TriageMode {
   serviceOrder?: ServiceOrderOpener;
   /** Modo autônomo: desbloqueio de confiança pedido na conversa (`FEATURE_AI_TRUST_UNLOCK`). */
   trustUnlock?: TrustUnlocker;
+  visitAddress?: VisitAddressLookup;
+  visitPin?: VisitPin;
   trustIdentity?: CustomerLookup;
   /**
    * Modo autônomo, OS: o telefone não identificou um cadastro (nenhum ou mais de um) — a IA pede o CPF e este é o
@@ -619,12 +651,12 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     if (selfService) ticket.selfService = selfService;
     await repository.update(ticket.id, { ...(intakeNow ? { intake: intakeNow } : {}), ...(selfService ? { selfService } : {}) }).catch(() => undefined);
   };
-  const runServiceOrder = async (intent: string, contractId?: string, verifiedNoConnection?: boolean): Promise<ServiceOrderReply | undefined> => {
+  const runServiceOrder = async (intent: string, contractId?: string, verifiedNoConnection?: boolean, visitAddressProof?: VisitAddressProof): Promise<ServiceOrderReply | undefined> => {
     if (!mode.serviceOrder || !intakeNow || !ticket.ixcCustomerId) return undefined;
     let result: AiServiceOrderResult | undefined;
     try {
       result = await mode.serviceOrder({ customerId: ticket.ixcCustomerId, ticketId: ticket.id, intent, summary: intakeNow.summary, protocol: ticket.protocol,
-        contractId, verifiedNoConnection, allowChoice: ticket.identification === "identified" });
+        contractId, verifiedNoConnection, visitAddressProof, allowChoice: ticket.identification === "identified" });
     } catch { result = { status: "failed", detail: "Erro inesperado ao abrir a OS." }; }
     if (!result) { await saveOutcome("skipped", "Assunto sem OS automática: a equipe trata."); return undefined; }
     if (result.status === "choose") {
@@ -641,34 +673,57 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
    * O documento não é gravado: a fala fica como "[documento omitido]".
    */
   /** A resposta à pergunta do endereço: o número da lista (ou o nome da rua). Outra coisa segue a conversa. */
-  const noConnection = async (unresolved: boolean, currentText: string): Promise<TriageTurn> => {
+  const noConnection = async (unresolved: boolean, currentText: string, confirmed?: VisitAddressProof): Promise<TriageTurn> => {
     const intent = "technical_no_connection";
     const turn = (text: string, handoff = false, status = "replied"): TriageTurn =>
       ({ text, status, intent, label: "Suporte técnico com verificação IXC", handoff });
     diagnosedNow = true;
-    const fresh = await diagnoseTicket(repository, ticket, intent, diagnose, DIAGNOSIS_BUDGET_MS, true);
+    const proof: VisitAddressProof | undefined = confirmed ?? (unresolved ? ticket.diagnosis?.visitAddressProof : undefined);
+    const age = at().valueOf() - Date.parse(ticket.diagnosis?.visitAddressPromptAt ?? "");
+    const valid = !proof || (age >= 0 && age < 15 * 60_000 && await withinBudget(sameHolder(), DIAGNOSIS_BUDGET_MS).catch(() => false));
+    const fresh = valid ? await diagnoseTicket(repository, ticket, intent, diagnose, DIAGNOSIS_BUDGET_MS, true, proof) : undefined;
     diagnosisNow = fresh ?? null;
     const handoff = async (text: string): Promise<TriageTurn> => {
       await repository.update(ticket.id, { stage: "handoff", intent, queue: queueForIntent(intent) });
       return turn(text, true);
     };
+    if (!proof && mode.visitAddress && (fresh?.visitActiveContracts ?? 0) > 1 && fresh) {
+      const prompt = fresh.visitActiveContracts === 2 ? "Vi que você tem dois contratos com a BB NET." : "Vi que você tem mais de um contrato com a BB NET.";
+      return { ...turn(prompt + " Pode me mandar o endereço com o número da casa ou compartilhar a localização de onde a internet não está funcionando?", false, "waiting_customer"),
+        clarifying: true,
+        after: async (sent) => { if (sent) await repository.update(ticket.id, { intent, diagnosis: { ...fresh, visitAddressPromptAt: at().toISOString(), visitAddressAttempts: 0 } }); } };
+    }
     if (fresh?.incident && fresh.visitContractId)
       return turn("O IXC indica uma falha de rede na sua região. A equipe está acompanhando; não precisa abrir uma ordem individual agora.");
     const evidence = fresh?.visitEvidence;
-    if (!fresh || fresh.incident || !evidence || fresh.verdict === "blocked" || (unresolved && ticket.diagnosis?.visitEvidence?.contractId !== evidence.contractId))
+    if (proof && fresh?.verdict === "blocked")
+      return handoff("O IXC indica que a conexão desse endereço está bloqueada, não que a fibra esteja sem sinal. Vou deixar o suporte conferir a situação.");
+    if (proof && fresh?.openServiceOrderId && fresh.visitContractId === proof.contractId) {
+      // O responsável pela escrita faz a conferência final da ordem. Sem ela não expomos número de outra unidade.
+      await repository.update(ticket.id, { stage: "handoff", intent, queue: queueForIntent(intent) });
+      return turn("Encontrei uma ordem técnica em aberto no cadastro. O suporte vai confirmar se é deste endereço antes de abrir outra.", true);
+    }
+    if (!fresh || fresh.incident || !evidence || fresh.verdict === "blocked" || (proof && proof.contractId !== evidence.contractId) || (unresolved && ticket.diagnosis?.visitEvidence?.contractId !== evidence.contractId))
       return handoff("Não consegui confirmar o sinal do endereço no IXC. A equipe de suporte vai conferir antes de marcar uma visita.");
     if (evidence.signal === "reaching" && !unresolved) {
-      const pending = { ...fresh, visitTroubleshooting: true };
+      const address = proof ? { contractId: proof.contractId, loginId: proof.loginId, addressKey: proof.addressKey } : undefined;
+      const pending = { ...fresh, visitTroubleshooting: true, ...(address ? { visitAddressProof: address, visitPinWasProvided: !!proof?.pin, visitAddressPromptAt: ticket.diagnosis?.visitAddressPromptAt } : {}) };
       return { ...turn("O IXC indica que o sinal está chegando. Acontece em todos os aparelhos? Se ainda não reiniciou o roteador, tire da tomada por 30 segundos, ligue novamente e me diga se voltou.", false, "waiting_customer"),
         after: async (delivered) => { if (delivered) await repository.update(ticket.id, { diagnosis: pending, intent }); } };
+    }
+    if (unresolved && !confirmed && proof && ticket.diagnosis?.visitPinWasProvided) {
+      return { ...turn("Entendi, vou seguir com a visita. Pode compartilhar a localização de novo pra eu colocar na O.S.? Se preferir, pode mandar só a rua e o número.", false, "waiting_customer"),
+        after: async (sent) => { if (sent) await repository.update(ticket.id, { diagnosis: {
+          ...fresh, visitAddressProof: proof, visitAwaitingFinalPin: true, visitAddressPromptAt: at().toISOString(),
+        }, intent }); } };
     }
     const finding = evidence.signal === "missing" ? "O IXC mostrou que o sinal não está chegando ao seu endereço."
       : evidence.signal === "critical" ? "O IXC mostrou que o sinal da fibra está muito fraco." : "Entendi, não resolveu com os testes no aparelho.";
     const team = await repository.findOpen(ticket.channel, ticket.conversationId);
     if (team?.id !== ticket.id || team.stage === "handoff") return turn("A equipe de suporte está com seu atendimento.", true);
-    intakeNow = { intent, summary: sanitizeHandoffText(finding + " Relato: " + currentText).slice(0, 500), at: at().toISOString() };
+    intakeNow = { intent, summary: sanitizeHandoffText(finding + " Relato: " + (confirmed ? "Cliente confirmou o endereço afetado." : currentText)).slice(0, 500), at: at().toISOString() };
     await repository.update(ticket.id, { intake: intakeNow, queue: queueForIntent(intent), intent });
-    const order = await runServiceOrder(intent, evidence.contractId, true);
+    const order = await runServiceOrder(intent, evidence.contractId, true, proof);
     const result = order && "id" in order ? order.existing
       ? `Já tem uma O.S. nº ${order.id} para a equipe técnica acompanhar. Não abri outra.`
       : `Abri a O.S. nº ${order.id} no IXC. A equipe técnica vai ao endereço e confirma o horário com você.`
@@ -732,6 +787,29 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
   };
   return {
     intercept: async (text, context) => {
+      if (mode.verifiedNoConnectionFlow && mode.visitAddress && context.autoReply && ticket.stage !== "handoff" &&
+          ticket.intent === "technical_no_connection" && ticket.diagnosis?.visitAddressPromptAt && !ticket.diagnosis.visitTroubleshooting && ticket.ixcCustomerId) {
+        const previous = ticket.diagnosis;
+        const askedAt = Date.parse(previous.visitAddressPromptAt!);
+        const elapsed = at().valueOf() - askedAt;
+        const receivedAt = Date.parse(mode.trustInboundAt ?? "");
+        const sentAfterAsk = Number.isFinite(receivedAt) && receivedAt >= Math.floor(askedAt / 1000) * 1000 && receivedAt <= at().valueOf();
+        const intent = "technical_no_connection";
+        const proof = sentAfterAsk && elapsed >= 0 && elapsed < 15 * 60_000 && await withinBudget(sameHolder(), DIAGNOSIS_BUDGET_MS).catch(() => false)
+          ? await withinBudget(mode.visitAddress(ticket.ixcCustomerId, text, mode.visitPin), DIAGNOSIS_BUDGET_MS).catch(() => undefined) : undefined;
+        const matchesPrevious = !previous.visitAwaitingFinalPin || (proof?.contractId === previous.visitAddressProof?.contractId &&
+          proof?.addressKey === previous.visitAddressProof?.addressKey);
+        if (proof && matchesPrevious) return { ...await noConnection(!!previous.visitAwaitingFinalPin, text, proof), storedCustomerText: "[endereço de visita confirmado]" };
+        const attempts = (previous.visitAddressAttempts ?? 0) + 1;
+        if (attempts >= 2 || !(elapsed >= 0 && elapsed < 15 * 60_000)) {
+          await repository.update(ticket.id, { stage: "handoff", intent, queue: queueForIntent(intent), diagnosis: { ...previous, visitAddressPromptAt: undefined } });
+          return { text: "Não consegui confirmar qual endereço está sem internet. Vou passar para o suporte conferir, sem abrir uma O.S. no lugar errado.",
+            status: "replied", intent, label: "Endereço inconclusivo", handoff: true };
+        }
+        return { text: "Não consegui identificar o endereço com segurança. Pode me mandar o nome da rua e o número da casa?",
+          status: "waiting_customer", intent, clarifying: true, label: "Confirmar rua e número",
+          after: async (sent) => { if (sent) await repository.update(ticket.id, { diagnosis: { ...previous, visitAddressAttempts: attempts } }); } };
+      }
       if (ticket.selfService?.purpose === "service_order") return serviceOrderCpf(text);
       if (mode.verifiedNoConnectionFlow && context.autoReply && ticket.stage !== "handoff" &&
           ticket.intent === "technical_no_connection" && ticket.diagnosis?.visitTroubleshooting && !awaitingCpf(ticket)) {
@@ -739,7 +817,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
         if (/nao (?:voltou|resolveu|funcionou|adiantou)|continua (?:sem|igual|ruim|caindo)|ainda (?:esta |to |ta )?sem/.test(plain)) return noConnection(true, text);
         if (/\b(?:voltou|resolveu|funcionou)\b/.test(plain) && !/\bnao\b/.test(plain))
           return { text: "Que bom que voltou! Se acontecer de novo, me chama por aqui.", status: "replied", intent: "technical_no_connection", label: "Conexão restaurada pelo cliente", handoff: false,
-            after: async (delivered) => { if (delivered) await repository.update(ticket.id, { status: "closed", closedAt: at().toISOString(), closedReason: "resolved" }); } };
+            after: async (delivered) => { if (delivered) await repository.update(ticket.id, { status: "closed", closedAt: at().toISOString(), closedReason: "resolved", ...(ticket.diagnosis?.visitAddressProof ? { diagnosis: { ...ticket.diagnosis, visitAddressProof: undefined, visitAddressPromptAt: undefined, visitPinWasProvided: undefined } } : {}) }); } };
         if (/^\s*(?:sim|nao|ja|todos|um|ok|beleza)[.!?]*\s*$|\b(?:aparelho|roteador|reinici|wifi|wi-fi)\b/.test(plain))
           return { text: "Só para eu confirmar: depois desses testes, a internet voltou ou continua sem funcionar?", status: "waiting_customer",
             intent: "technical_no_connection", label: "Confirmação dos testes de conexão", handoff: false };
@@ -886,13 +964,13 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
  */
 export async function startTriage(
   repository: TicketRepository,
-  input: { channel: string; conversationId: string; lookup: CustomerLookup; identify?: PhoneIdentify; customerByDocument?: DocumentLookup; diagnose?: Diagnose; invoice?: InvoiceOptions; offHours?: boolean; internalDiagnosisOnly?: boolean; verifiedNoConnectionFlow?: boolean; agent?: boolean; serviceOrder?: ServiceOrderOpener; trustUnlock?: TrustUnlocker; trustIdentity?: CustomerLookup; trustInboundAt?: string; trustPromptDelivered?: (messageId: string) => Promise<boolean>; now?: number },
+  input: { channel: string; conversationId: string; lookup: CustomerLookup; identify?: PhoneIdentify; customerByDocument?: DocumentLookup; diagnose?: Diagnose; invoice?: InvoiceOptions; offHours?: boolean; internalDiagnosisOnly?: boolean; verifiedNoConnectionFlow?: boolean; agent?: boolean; serviceOrder?: ServiceOrderOpener; trustUnlock?: TrustUnlocker; visitAddress?: VisitAddressLookup; visitPin?: VisitPin; trustIdentity?: CustomerLookup; trustInboundAt?: string; trustPromptDelivered?: (messageId: string) => Promise<boolean>; now?: number },
 ): Promise<{ ticket: TicketRow; hooks: TriageHooks; knownCustomer: CustomerLookup; awaitingAnswer: boolean; handedOff: boolean } | undefined> {
   try {
     const { ticket: opened } = await openOrContinueTicket(repository, input);
     const ticket = await identifyTicketCustomer(repository, opened, input.identify ?? input.lookup);
     return {
-      ticket, hooks: triageHooks(repository, ticket, input.diagnose, input.invoice, { offHours: input.offHours, internalDiagnosisOnly: input.internalDiagnosisOnly, verifiedNoConnectionFlow: input.verifiedNoConnectionFlow, agent: input.agent, serviceOrder: input.serviceOrder, customerByDocument: input.customerByDocument, trustUnlock: input.trustUnlock, trustIdentity: input.trustIdentity, trustInboundAt: input.trustInboundAt, trustPromptDelivered: input.trustPromptDelivered, now: input.now === undefined ? undefined : () => input.now as number }), knownCustomer: knownCustomer(ticket),
+      ticket, hooks: triageHooks(repository, ticket, input.diagnose, input.invoice, { offHours: input.offHours, internalDiagnosisOnly: input.internalDiagnosisOnly, verifiedNoConnectionFlow: input.verifiedNoConnectionFlow, agent: input.agent, serviceOrder: input.serviceOrder, customerByDocument: input.customerByDocument, trustUnlock: input.trustUnlock, visitAddress: input.visitAddress, visitPin: input.visitPin, trustIdentity: input.trustIdentity, trustInboundAt: input.trustInboundAt, trustPromptDelivered: input.trustPromptDelivered, now: input.now === undefined ? undefined : () => input.now as number }), knownCustomer: knownCustomer(ticket),
       // A IA perguntou algo (assunto ou CPF): a resposta do cliente merece resposta.
       awaitingAnswer: ticket.stage === "clarifying" || awaitingCpf(ticket),
       // A IA passou para o atendente neste atendimento: no modo autônomo, ela não volta a falar sozinha.
