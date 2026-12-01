@@ -14,7 +14,8 @@ export const TEMPLATE_LANGUAGE = "pt_BR";
 
 export interface TemplateDefinition {
   name: string;
-  category: "UTILITY";
+  /** Parabéns é MARKETING para a Meta: cadastrar como UTILITY seria reclassificado ou recusado. */
+  category: "UTILITY" | "MARKETING";
   body: string;
   /** Exemplo de cada variável, na ordem — a Meta exige para aprovar. */
   example: string[];
@@ -68,6 +69,12 @@ export const TEMPLATES = {
     name: "bbnet_boas_vindas_cadastro_v1", category: "UTILITY", optOutFooter: false,
     body: "Olá, {{1}}! Ficamos felizes por você ter escolhido a BB NET como seu provedor de internet. Seu cadastro foi concluído. Receba as nossas boas-vindas! 💚",
     example: ["Breno"],
+  },
+  // Aniversário (pedido do Vinícius, 01/12/2026): uma vez por ano, no dia, para cliente ativo.
+  birthday: {
+    name: "bbnet_aniversario_v1", category: "MARKETING",
+    body: "Feliz aniversário, {{1}}! 🎉 Toda a equipe da BB NET deseja um dia muito especial para você. Obrigado por estar com a gente! 💚",
+    example: ["Maria"],
   },
   afterService: {
     name: "bbnet_pos_atendimento_v1", category: "UTILITY", optOutFooter: false,

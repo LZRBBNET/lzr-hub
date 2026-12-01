@@ -24,7 +24,8 @@ export function brasiliaClock(at) {
  * - avisos de rede: a cada 15 min, 08h–20h, todo dia;
  * - boas-vindas e pesquisa: a cada 15 min (deslocado em 7 min), 08h–20h, todo dia;
  * - cobrança: de hora em hora, 09h–17h, segunda a sábado;
- * - auditoria de contratos: de hora em hora (aos 30 min), 07h–20h.
+ * - auditoria de contratos: de hora em hora (aos 30 min), 07h–20h;
+ * - aniversário: 09h10, com reserva às 14h10, todo dia.
  */
 export function dueJobs(at) {
   const { weekday, hour, minute } = brasiliaClock(at);
@@ -34,5 +35,7 @@ export function dueJobs(at) {
   if (day && minute % 15 === 7) jobs.push({ route: "outbound", job: "welcome" }, { route: "outbound", job: "survey" });
   if (minute === 0 && hour >= 9 && hour <= 17 && weekday >= 1 && weekday <= 6) jobs.push({ route: "outbound", job: "billing" });
   if (minute === 30 && hour >= 7 && hour <= 20) jobs.push({ route: "contracts" });
+  // Aniversário: às 09h10 e, de reserva, às 14h10 (o ledger não repete quem já recebeu no ano).
+  if (minute === 10 && (hour === 9 || hour === 14)) jobs.push({ route: "outbound", job: "birthday" });
   return jobs;
 }

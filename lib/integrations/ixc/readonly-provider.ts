@@ -554,6 +554,13 @@ export class IxcReadonlyProvider {
     const created=new Map(records.map((raw)=>[String(raw.id),String(raw.data_cadastro??"").trim()]));
     return contacts.map((contact)=>({...contact,createdAt:created.get(contact.id)??""}));
   }
+  /** Clientes ativos que fazem aniversário no dia (`MM-DD`), paginado — a data no IXC é `AAAA-MM-DD`. */
+  async listCustomersBornOn(monthDay:string,page:number,pageSize:number,correlationId:string):Promise<{items:IxcCustomerContactDto[];total:number}>{
+    if(!/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(monthDay))return {items:[],total:0};
+    const {records,total}=await this.readPage("listCustomers","cliente","cliente.data_nascimento",`%-${monthDay}`,correlationId,Math.min(Math.max(pageSize,1),500),"",
+      {oper:"L",page:Math.max(page,1),sortname:"cliente.id",gridParam:[{TB:"cliente.ativo",OP:"=",P:"S"}]});
+    return {total,items:await this.toContacts(records,correlationId)};
+  }
   /** O cadastro mais novo do IXC: onde as boas-vindas começam na primeira vez (sem mandar para a base inteira). */
   async latestCustomerId(correlationId:string):Promise<number|null>{
     const {records}=await this.readPage("listCustomers","cliente","cliente.id","0",correlationId,1,"",{oper:">",page:1,sortname:"cliente.id",sortorder:"desc"});
