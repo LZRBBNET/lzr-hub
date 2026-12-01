@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, notInArray, sql } from "drizzle-orm";
 import { outboundMessages, syncCheckpoints, whatsappOptOuts } from "../../db/schema.ts";
 import type { IxcCustomerContactDto, IxcDueInvoiceDto } from "../integrations/ixc/types.ts";
 import type { SendResult } from "../integrations/meta/cloud-client.ts";
@@ -25,6 +25,10 @@ import {
  */
 
 export type OutboundStatus = "pending" | "sent" | "delivered" | "read" | "failed" | "skipped";
+
+// Recibos avançam o estado, sem apagar que a mensagem já foi despachada.
+// Pending/failed/skipped não passam a contar apenas por uma reserva ou falha.
+const DISPATCHED_STATUSES: ReadonlyArray<OutboundStatus> = ["sent", "delivered", "read"];
 
 export interface OutboundEntry { kind: string; refId: string; customerId: string; phone: string; template: string }
 
@@ -61,11 +65,11 @@ export class DbOutboundRepository implements OutboundRepository {
   }
   async recipients(kind: string, refId: string) {
     return this.db.select({ customerId: outboundMessages.customerId, phone: outboundMessages.phone }).from(outboundMessages)
-      .where(and(eq(outboundMessages.kind, kind), eq(outboundMessages.refId, refId), eq(outboundMessages.status, "sent")));
+      .where(and(eq(outboundMessages.kind, kind), eq(outboundMessages.refId, refId), inArray(outboundMessages.status, DISPATCHED_STATUSES)));
   }
   async sentSince(isoDate: string) {
     const rows = await this.db.select({ total: sql<number>`count(*)` }).from(outboundMessages)
-      .where(and(eq(outboundMessages.status, "sent"), gte(outboundMessages.createdAt, isoDate)));
+      .where(and(inArray(outboundMessages.status, DISPATCHED_STATUSES), gte(outboundMessages.createdAt, isoDate)));
     return Number(rows[0]?.total ?? 0);
   }
   async recent(limit: number) {
@@ -81,7 +85,7 @@ export class DbOutboundRepository implements OutboundRepository {
   }
   async sentToPhoneSince(kind: string, phone: string, isoDate: string) {
     const rows = await this.db.select({ id: outboundMessages.id }).from(outboundMessages)
-      .where(and(eq(outboundMessages.kind, kind), eq(outboundMessages.phone, phone), eq(outboundMessages.status, "sent"), gte(outboundMessages.createdAt, isoDate))).limit(1);
+      .where(and(eq(outboundMessages.kind, kind), eq(outboundMessages.phone, phone), inArray(outboundMessages.status, DISPATCHED_STATUSES), gte(outboundMessages.createdAt, isoDate))).limit(1);
     return rows.length > 0;
   }
   async isOptedOut(phone: string) {
@@ -107,8 +111,8 @@ export class MemoryOutboundRepository implements OutboundRepository {
     const row = this.rows.find((item) => item.kind === entry.kind && item.refId === entry.refId && item.customerId === entry.customerId);
     if (row) Object.assign(row, { status, externalMessageId, detail });
   }
-  async recipients(kind: string, refId: string) { return this.rows.filter((row) => row.kind === kind && row.refId === refId && row.status === "sent").map(({ customerId, phone }) => ({ customerId, phone })); }
-  async sentSince(isoDate: string) { return this.rows.filter((row) => row.status === "sent" && row.createdAt >= isoDate).length; }
+  async recipients(kind: string, refId: string) { return this.rows.filter((row) => row.kind === kind && row.refId === refId && DISPATCHED_STATUSES.includes(row.status)).map(({ customerId, phone }) => ({ customerId, phone })); }
+  async sentSince(isoDate: string) { return this.rows.filter((row) => DISPATCHED_STATUSES.includes(row.status) && row.createdAt >= isoDate).length; }
   async recent(limit: number) { return [...this.rows].reverse().slice(0, limit).map((row) => ({ ...row, updatedAt: row.createdAt })); }
   async release(kind: string, refId: string, customerId: string) {
     const index = this.rows.findIndex((row) => row.kind === kind && row.refId === refId && row.customerId === customerId && row.status !== "delivered" && row.status !== "read");
@@ -116,7 +120,7 @@ export class MemoryOutboundRepository implements OutboundRepository {
     this.rows.splice(index, 1);
     return true;
   }
-  async sentToPhoneSince(kind: string, phone: string, isoDate: string) { return this.rows.some((row) => row.kind === kind && row.phone === phone && row.status === "sent" && row.createdAt >= isoDate); }
+  async sentToPhoneSince(kind: string, phone: string, isoDate: string) { return this.rows.some((row) => row.kind === kind && row.phone === phone && DISPATCHED_STATUSES.includes(row.status) && row.createdAt >= isoDate); }
   async isOptedOut(phone: string) { return this.optOuts.has(phone); }
   async setOptOut(phone: string, out: boolean) { if (out) this.optOuts.add(phone); else this.optOuts.delete(phone); }
 }

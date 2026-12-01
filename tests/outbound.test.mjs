@@ -223,3 +223,54 @@ test("reenvio: solta a reserva do aviso que não chegou; entregue ou lido fica",
   assert.equal(await repository.release("welcome", "45445", "45445"), false, "entregue não reenvia");
   assert.equal((await repository.recent(5))[0].status, "delivered");
 });
+
+test("recibos: entrega e leitura não liberam outra pesquisa nem devolvem orçamento diário", async () => {
+  for (const status of ["delivered", "read"]) {
+    const { repository, enviados, provider, sender } = cenario();
+    const ago = (m) => new Date(DIA.getTime() - m * 60_000).toISOString();
+    const make = (id, closed, conversationId) => ({ id, closedAt: ago(closed), conversationId, protocol: `qa-${id}`, ixcCustomerId: null, reopened: false });
+    const first = make("a", 50, "5511980000001");
+    const run = (tickets, dailyCap = 900) => runAfterServiceSurvey({ provider, repository, send: sender, tickets, dryRun: false, maxSends: 10, dailyCap, correlationId: "fixture", now: () => DIA });
+    assert.equal((await run([first])).sent, 1);
+    const prior = repository.rows[0];
+    prior.createdAt = ago(5);
+    await repository.finish(prior, status, prior.externalMessageId, null);
+    const repeat = await run([make("b", 50, first.conversationId)]);
+    assert.equal(repeat.stages.after_service.skipped.pesquisa_recente, 1, status);
+    assert.equal((await run([make("c", 50, "5511980000002")], 1)).stoppedBy, "daily_cap", status);
+    assert.equal(enviados.length, 1, status);
+  }
+});
+
+test("recibos: normalização preserva quem recebeu o aviso, inclusive leitura direta, sem repetir", async () => {
+  const contacts = Object.fromEntries(["1","2","3","4","5"].map(id => [id, contato(id)]));
+  const { repository, enviados, provider, sender } = cenario({ neighborhood: Object.values(contacts), contacts });
+  const run = (incident) => runNetworkNotices({ provider, repository, send: sender, incidents: [incident], dryRun: false, maxSends: 100, dailyCap: 900, correlationId: "fixture", now: () => DIA });
+  const outage = { id: "receipt-fixture", title: "QA", severity: "high", status: "investigating", city: "Itabaiana", neighborhood: "Centro", equipment: null, affectedCustomers: 0, startedAt: "2026-11-18T12:00:00Z", endedAt: null, kind: "outage", scheduledStart: null, scheduledEnd: null };
+  await run(outage);
+  const states = ["sent","delivered","read","pending","failed"];
+  for (const [i, row] of repository.rows.entries()) await repository.finish(row, states[i], row.externalMessageId, null);
+  const resolved = { ...outage, status: "resolved", endedAt: "2026-11-18T12:40:00Z" };
+  await run(resolved);
+  await run(resolved);
+  assert.deepEqual(enviados.filter(item => item.name === TEMPLATES.outageEnd.name).map(item => item.to).sort(), ["1","2","3"].map(id => whatsappNumber("", contato(id).mobile)).sort());
+});
+
+test("piloto isolado: boas-vindas e pesquisa só chamam o transporte para o único telefone permitido", async () => {
+  const allowed = "5511980000001";
+  const other = "5511980000002";
+  const onlyTo = new Set([allowed]);
+  const since = new Date(DIA.getTime() - 60 * 60_000).toISOString();
+  const welcome = welcomeCenario([
+    contato("21801", { whatsapp: other, createdAt: "2026-11-18 09:00:00" }),
+    contato("21802", { whatsapp: allowed, createdAt: "2026-11-18 09:00:00" }),
+  ]);
+  welcome.cursor.value = 21800;
+  await welcome.run({ onlyTo });
+  const survey = cenario();
+  const tickets = [other, allowed].map((conversationId, i) => ({ id: `fixture-${i}`, conversationId, protocol: `qa-${i}`, closedAt: since, ixcCustomerId: null, reopened: false }));
+  await runAfterServiceSurvey({ ...survey, send: survey.sender, tickets, onlyTo, dryRun: false, maxSends: 10, dailyCap: 900, correlationId: "fixture", now: () => DIA });
+  assert.deepEqual([...welcome.enviados, ...survey.enviados].map(({ to, name }) => [to,name]), [[allowed,TEMPLATES.welcome.name],[allowed,TEMPLATES.afterService.name]]);
+  assert.equal(welcome.repository.rows.length, 1);
+  assert.equal(survey.repository.rows.length, 1);
+});
