@@ -18,6 +18,7 @@ import { traceAgentResult } from "../observability/trace-agent-result.ts";
 import { type ReplyOverrides } from "./reply-templates-shared.ts";
 import { AI_AGENT_SENDER, AI_SENDER, isAiSender } from "./conversation-state-shared.ts";
 import { AI_LIMIT_TEXT, aiReplyLimit } from "./ai-usage-limit-shared.ts";
+import { maskDocuments } from "./invoice-self-service-shared.ts";
 import { CLARIFY_BELOW, TRIAGE_MENU, listAsText, type InteractiveList } from "./triage-shared.ts";
 import { agentTask } from "./agent-playbook-shared.ts";
 import type { DoubtBotInput, DoubtBotResult } from "./doubt-bot-service.ts";
@@ -350,6 +351,9 @@ export async function processChannelMessage(
   options: ChannelOptions = { autoReply: false },
   captureLead?: LeadCapture,
 ): Promise<ChannelResponse> {
+  // CPF/CNPJ do cliente nunca é gravado (a conferência usa o número na hora): o histórico guarda "[documento omitido]".
+  const stored = maskDocuments(input.storedText ?? input.text);
+  if (stored !== (input.storedText ?? input.text)) input = { ...input, storedText: stored };
   const existing = await repository.findIdempotent(input.idempotencyKey);
   if (existing) return existing;
   // Teto de respostas da IA por número (`ai-usage-limit-shared.ts`): antes de qualquer caminho que chame o modelo.

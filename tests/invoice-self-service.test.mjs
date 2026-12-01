@@ -8,7 +8,7 @@ import { metaAutoReplyOptions } from "../lib/platform/meta-auto-reply-service.ts
 import { MemoryTicketRepository, startTriage } from "../lib/platform/triage-service.ts";
 import { DEFAULT_REPLY_TEMPLATES } from "../lib/platform/reply-templates-shared.ts";
 import {
-  ASK_CPF_TEXT, INVALID_CPF_TEXT, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT, extractDocument, invoiceDraft,
+  ASK_CPF_TEXT, DOCUMENT_PLACEHOLDER, INVALID_CPF_TEXT, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT, extractDocument, invoiceDraft, maskDocuments,
 } from "../lib/platform/invoice-self-service-shared.ts";
 
 /**
@@ -78,7 +78,7 @@ function montar({ autoReply = true, sendData = false, identificado = true, docum
     return processChannelMessage(channel, { externalConversationId: CLIENTE, text, idempotencyKey: wamid, correlationId: `c-${wamid}` }, metrics, { ...auto, triage: triage?.hooks });
   };
   const ticket = () => tickets.tickets.find((t) => t.status === "open");
-  return { receber, ticket, enviados, leituras, tickets, metrics };
+  return { receber, ticket, enviados, leituras, tickets, metrics, channel };
 }
 
 test("a IA pede o CPF antes de falar de fatura", async () => {
@@ -219,4 +219,24 @@ test("CPF de outra pessoa nem chega a gerar PIX", async () => {
   await receber("quero a segunda via do boleto");
   await receber(OUTRO_CPF);
   assert.equal(chamadas, 0);
+});
+
+test("CPF do cliente nunca fica no histórico: a conferência usa o número e grava \"[documento omitido]\" (teste de 30/11)", async () => {
+  const { receber, ticket, channel } = montar();
+  await receber("quero a segunda via da minha fatura");
+  await receber("52998224725");
+  assert.equal(ticket().selfService.step, "verified", "a conferência continua funcionando");
+  await receber("quero a 2ª via, meu cpf é 529.982.247-25");
+  const falas = (await channel.getHistory(CHANNEL_NAME, CLIENTE)).filter((row) => row.role === "customer").map((row) => row.content);
+  assert.ok(falas.every((fala) => !/529\.?982\.?247-?25/.test(fala)), falas.join(" | "));
+  assert.ok(falas.includes(DOCUMENT_PLACEHOLDER));
+  assert.ok(falas.includes(`quero a 2ª via, meu cpf é ${DOCUMENT_PLACEHOLDER}`), "o resto da frase fica");
+});
+
+test("máscara: só some documento válido; telefone, protocolo e número qualquer ficam", () => {
+  assert.equal(maskDocuments("cpf 52998224725 ok"), `cpf ${DOCUMENT_PLACEHOLDER} ok`);
+  assert.equal(maskDocuments("cnpj 11.222.333/0001-81"), `cnpj ${DOCUMENT_PLACEHOLDER}`);
+  assert.equal(maskDocuments("liga no 79999151289"), "liga no 79999151289", "telefone com DDD não fecha como CPF");
+  assert.equal(maskDocuments("meu protocolo é 20261127000009"), "meu protocolo é 20261127000009");
+  assert.equal(maskDocuments("paguei R$ 99,90 dia 10"), "paguei R$ 99,90 dia 10");
 });
