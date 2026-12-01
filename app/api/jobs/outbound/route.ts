@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { getIxcRuntime } from "@/lib/integrations/ixc/runtime";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
 import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
-import { canonicalPhone, parseOnlyTo } from "@/lib/platform/outbound-shared";
+import { TEMPLATES, TEMPLATE_LANGUAGE, canonicalPhone, parseOnlyTo, type TemplateKey } from "@/lib/platform/outbound-shared";
 import { DbTicketRepository } from "@/lib/platform/triage-service";
 import { CHANNEL_NAME, D1ChannelRepository } from "@/lib/platform/n8n-channel-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
@@ -48,9 +48,35 @@ const positive = (value: string | undefined, fallback: number) => {
 };
 
 export async function POST(request: Request) {
-  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown; startAfterId?: unknown; resendCustomerId?: unknown };
+  const body = await request.json().catch(() => ({})) as { job?: unknown; dryRun?: unknown; startAfterId?: unknown; resendCustomerId?: unknown; template?: unknown };
   // Reposiciona o ponto das boas-vindas (ex.: o cadastro de teste foi criado antes da 1ª rodada, que o marcou como ponto).
   // Só quem administra; nada é enviado aqui. Repetição não acontece: o ledger guarda quem já recebeu.
+  // Teste de um modelo aprovado: só para os números da trava de teste (`OUTBOUND_ONLY_TO`), com os valores de exemplo do
+  // modelo. Serve para conferir a entrega (recibo da Meta) sem cadastro nem atendimento de verdade. Sem trava, recusa.
+  if (body.job === "test") {
+    const guard = await authorize(request, "users.manage");
+    if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
+    const key = typeof body.template === "string" && body.template in TEMPLATES ? body.template as TemplateKey : undefined;
+    if (!key) return NextResponse.json({ error: `Informe template: ${Object.keys(TEMPLATES).join(", ")}` }, { status: 400 });
+    const numbers = [...(parseOnlyTo(process.env.OUTBOUND_ONLY_TO) ?? [])];
+    if (!numbers.length) return NextResponse.json({ error: "Teste só com OUTBOUND_ONLY_TO preenchida: ele nunca vai para cliente." }, { status: 409 });
+    const sendConfig = metaSendConfigFromEnv();
+    if (!sendConfig) return NextResponse.json({ error: "Envio pela Meta não configurado" }, { status: 503 });
+    const template = TEMPLATES[key];
+    const repository = new DbOutboundRepository(await getDb());
+    const minute = new Date().toISOString().slice(0, 16);
+    const results = [];
+    for (const phone of numbers) {
+      const entry = { kind: "test", refId: `${key}:${minute}`, customerId: `wa:${phone}`, phone, template: template.name };
+      if (!await repository.reserve(entry)) { results.push({ phone: phone.replace(/\d(?=\d{4})/g, "*"), result: "já enviado neste minuto" }); continue; }
+      const sent = await sendTemplateMessage(sendConfig, { to: phone, name: template.name, language: TEMPLATE_LANGUAGE, bodyParams: [...template.example] });
+      await repository.finish(entry, sent.ok ? "sent" : "failed", sent.ok ? sent.messageId : null, sent.ok ? null : sent.reason.slice(0, 240)).catch(() => undefined);
+      results.push({ phone: phone.replace(/\d(?=\d{4})/g, "*"), result: sent.ok ? "aceito pela Meta (veja o recibo em GET /api/jobs/outbound)" : sent.reason });
+    }
+    await logUnauthenticatedAction({ action: "outbound.test", entity: "whatsapp", result: "ok", correlationId: randomUUID(), actor: guard.user,
+      reason: `Teste do modelo ${template.name} para ${numbers.length} número(s) da trava de teste.` }).catch(() => undefined);
+    return NextResponse.json({ job: "test", template: template.name, results });
+  }
   // Reenvio das boas-vindas de um cadastro cuja mensagem não chegou: solta a reserva (só se não foi entregue).
   if (body.job === "welcome" && body.resendCustomerId !== undefined) {
     const guard = await authorize(request, "users.manage");
