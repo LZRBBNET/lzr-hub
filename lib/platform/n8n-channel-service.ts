@@ -108,6 +108,11 @@ export interface ChannelOptions {
   onTrustActionStage?: (stage:TrustActionStage) => void;
   technicalEmergency?: TechnicalEmergencyOptions;
   autoReply: boolean;
+  /**
+   * A última fala da conversa é uma mensagem que a BBNET disparou (modelo: boas-vindas, aniversário, pesquisa) e não há
+   * atendimento aberto. Resposta de cortesia a ela ganha cortesia, sem atendimento e sem protocolo.
+   */
+  afterDispatch?: string;
   /** Injected clock for deterministic local courtesy; no session reset. */
   now?: number;
   /** Respostas aprovadas editadas por quem administra; o que falta cai no padrão do código. */
@@ -179,6 +184,27 @@ const THANKS = /^(muito\s+)?(obrigad[oa]|obg|brigad[oa]|valeu|vlw|agrade[cç]o)\
 const ACK = /^(ok|okay|blz|beleza|certo|entendi|show|perfeito|t[aá] bom|tudo bem|combinado|sim|isso|pode ser|ta|tá)[!.\s]*$/i;
 /** Depois de a IA fechar o assunto, "ok" e "obrigado" são despedida, não resposta a uma pergunta. */
 export const isFarewell = (text: string) => THANKS.test(text.trim()) || ACK.test(text.trim());
+/**
+ * Resposta curta a uma mensagem que a BBNET mandou primeiro (boas-vindas, aniversário, pesquisa): "obrigado",
+ * "amém 🙏", "igualmente", "sim". Não é pedido — não abre atendimento nem protocolo (Vinícius, 01/12/2026).
+ * Qualquer menção a problema ou a assunto do provedor fica de fora e segue o atendimento normal.
+ */
+const DISPATCH_EXTRA = /^(am[eé]m|igualmente|que bom|muito bom|legal|top|eba|oba|maravilha|amei|gratid[aã]o|bom dia|boa tarde|boa noite)\b[^?]{0,40}$/i;
+const EMOJI_ONLY = /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200d\ufe0f\s!.]+$/u;
+const REQUEST_WORDS = /\b(internet|net|wi-?fi|sinal|lent|caiu|cai|queda|sem\b|n[aã]o\b|fatura|boleto|pix|pagar|pagamento|ajuda|problema|t[eé]cnico|plano|cancel|senha|roteador|atendente|preciso|quero|como|quando|qual)/i;
+export function isCourtesyAfterDispatch(text: string): boolean {
+  const value = text.trim();
+  // "Obrigado, BB NET!" é agradecimento: o nome da empresa não é a "net" de "sem net".
+  if (!value || value.length > 60 || value.includes("?") || REQUEST_WORDS.test(value.replace(/\bbb\s*net\b/gi, ""))) return false;
+  return THANKS.test(value) || ACK.test(value) || DISPATCH_EXTRA.test(value) || EMOJI_ONLY.test(value);
+}
+const DISPATCH_COURTESY: Record<string, string> = {
+  welcome: "Nós que agradecemos! Seja bem-vindo(a) à BB NET. Se precisar de alguma coisa, é só chamar por aqui.",
+  birthday: "Nós que agradecemos! Aproveite muito o seu dia. Se precisar de alguma coisa, é só chamar por aqui.",
+  afterService: "Que bom! Obrigado pela resposta. Se precisar de alguma coisa, é só chamar por aqui.",
+};
+export const dispatchCourtesy = (kind: string) => DISPATCH_COURTESY[kind] ?? "Combinado! Se precisar de alguma coisa, é só chamar por aqui.";
+
 export function courtesyReply(text: string): string | undefined {
   const value = text.trim();
   if (THANKS.test(value)) return "Por nada! Se precisar de mais alguma coisa, é só chamar por aqui.";
@@ -488,6 +514,11 @@ export async function processChannelMessage(
   // A resposta a um pedido da IA (o CPF) é conduzida pela triagem, sem classificador.
   const intercepted = await options.triage?.intercept?.(input.text, { autoReply: options.autoReply });
   if (intercepted) return triageTurn(repository, intercepted.storedCustomerText ? { ...input, storedText: intercepted.storedCustomerText } : input, metrics, options, intercepted, { intent: intercepted.intent, confidence: 1, source: "flow" });
+
+  // "Obrigado!" às boas-vindas não é atendimento: cortesia, sem protocolo (a rota nem abriu atendimento).
+  if (options.afterDispatch && agentMode(options) && isCourtesyAfterDispatch(input.text)) {
+    return triageTurn(repository, input, metrics, options, { text: dispatchCourtesy(options.afterDispatch), status: AUTO_REPLIED_STATUS, intent: "general_information", label: "Resposta de cortesia a mensagem enviada pela BBNET", handoff: false }, { intent: "general_information", confidence: 1, source: "flow" });
+  }
 
   // O assunto escolhido no menu da triagem dispensa o classificador: o cliente disse.
   const menuIntent = options.triage?.menuChoice(input.text);

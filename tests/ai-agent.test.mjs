@@ -1,7 +1,7 @@
 import test from "node:test";
 import { AI_LIMIT_TEXT, aiReplyLimit } from "../lib/platform/ai-usage-limit-shared.ts";
 import assert from "node:assert/strict";
-import { CHANNEL_NAME, MemoryChannelRepository, SUGGESTION_ROLE, courtesyReply, processChannelMessage, promisesHuman } from "../lib/platform/n8n-channel-service.ts";
+import { CHANNEL_NAME, MemoryChannelRepository, SUGGESTION_ROLE, courtesyReply, isCourtesyAfterDispatch, processChannelMessage, promisesHuman } from "../lib/platform/n8n-channel-service.ts";
 import { MemorySupportMetricsRepository } from "../lib/platform/support-metrics.ts";
 import { MemoryReplyRepository } from "../lib/platform/attendant-reply-service.ts";
 import { MemoryConversationStateRepository } from "../lib/platform/conversation-state-service.ts";
@@ -69,9 +69,10 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   const botConfig = { url: URL_N8N, secret: "s".repeat(32), timeoutMs: 500, fetcher: async (_url, init) => { const body = JSON.parse(init.body); chamadasN8n.push(body); const r = await n8n(body); return { ok: true, status: 200, json: async () => (typeof r === "string" ? { answer: r } : r) }; } };
   let n = 0;
   // Reproduz a rota da Meta com FEATURE_AI_AGENT: a IA fala sempre, em modo conversa.
-  const receber = async (text) => {
+  // `afterDispatch`: como a rota faz quando a fala é cortesia a uma mensagem que a BBNET disparou — sem triagem.
+  const receber = async (text, { afterDispatch } = {}) => {
     const wamid = `wamid.A${++n}`;
-    const triage = await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true });
+    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true });
     const auto = await metaAutoReplyOptions({
       enabled: true, states, messages: channel, claims, config: metaConfig, channel: CHANNEL_NAME,
       delivery: { begin: async () => "t", finish: async () => {}, settleUncertain: async () => {} },
@@ -79,7 +80,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
       conversational: true,
     }, CLIENTE);
     return processChannelMessage(channel, { externalConversationId: CLIENTE, text, idempotencyKey: wamid, correlationId: `c-${wamid}` }, new MemorySupportMetricsRepository(), {
-      ...auto, triage: triage?.hooks, trustActionUnavailable, onTrustActionStage,
+      ...auto, afterDispatch, triage: triage?.hooks, trustActionUnavailable, onTrustActionStage,
       doubtBot: auto.autoReply && auto.send ? { send: auto.send, answer: doubtBotAnswerer(botConfig, () => docs.list(200)), agent: true, handedOff: triage?.handedOff } : undefined,
     });
   };
@@ -665,4 +666,15 @@ test("fora do escopo: o roteiro manda recusar em uma frase e voltar para a inter
     assert.match(agentTask(intent), /não responda nem em parte/);
     assert.match(agentTask(intent), /Nunca fale das suas fontes/, "\"não tenho nos trechos\" (eval de 30/11) não chega ao cliente");
   }
+});
+
+test("resposta de cortesia às boas-vindas não abre atendimento nem protocolo; pedido de verdade abre", async () => {
+  for (const ok of ["Obrigado!", "obrigada BB NET 💚", "Amém 🙏", "🙏🙏", "igualmente", "ok", "Muito obrigado, bom dia"]) assert.equal(isCourtesyAfterDispatch(ok), true, ok);
+  for (const pedido of ["obrigado, mas estou sem internet", "obrigado! como pago a fatura?", "quero mudar de plano", "não recebi nada", "a net caiu"]) assert.equal(isCourtesyAfterDispatch(pedido), false, pedido);
+  const { receber, textos, tickets, historico } = await montar();
+  await receber("Obrigado!", { afterDispatch: "welcome" });
+  assert.match(textos()[0], /bem-vindo/);
+  assert.doesNotMatch(textos()[0], /protocolo/i);
+  assert.equal(tickets.tickets.length, 0, "nenhum atendimento aberto");
+  assert.equal((await historico()).at(-1).sentBy, AI_AGENT_SENDER, "a conversa não fica na fila");
 });
