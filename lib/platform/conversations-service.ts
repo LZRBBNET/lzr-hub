@@ -1,7 +1,8 @@
 import { and, desc, eq, exists, ilike, inArray, like, notLike, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { NON_CUSTOMER_LIKE, isNonCustomerConversation } from "./conversation-scope.ts";
-import { channelContacts, channelMessages, conversationOutcomes, conversationStates, users } from "../../db/schema.ts";
+import { channelContacts, channelMessages, conversationOutcomes, conversationStates, outboundMessages, users } from "../../db/schema.ts";
+import { canonicalPhone, dispatchedTextForTemplate } from "./outbound-shared.ts";
 import { AI_SENDER_NAME, awaitingSinceFrom, isAiSender, effectiveState, type ConversationStateRow, type EffectiveState } from "./conversation-state-shared.ts";
 
 /**
@@ -288,15 +289,44 @@ export class DbConversationsRepository implements ConversationsRepository {
       sentBy: channelMessages.sentBy,
       deliveryStatus: channelMessages.deliveryStatus,
       deliveryError: channelMessages.deliveryError,
+      externalMessageId: channelMessages.externalMessageId,
     }).from(channelMessages)
       .where(and(eq(channelMessages.channel, channel), eq(channelMessages.externalConversationId, externalConversationId)))
       .orderBy(desc(channelMessages.createdAt), desc(replyAfterCustomer))
       .limit(limit);
     const senders = await this.namesByEmail(rows.map((row: { sentBy: string | null }) => row.sentBy));
-    return rows.map((row: { role: string; content: string; createdAt: string; sentBy: string | null; deliveryStatus: string | null; deliveryError: string | null }) => ({
+    const messages: ConversationMessage[] = rows.map((row: { role: string; content: string; createdAt: string; sentBy: string | null; deliveryStatus: string | null; deliveryError: string | null }) => ({
       role: role(row.role), content: row.content, createdAt: row.createdAt, sentBy: row.sentBy ?? undefined, sentByName: senderName(row.sentBy, senders),
       deliveryStatus: row.deliveryStatus ?? undefined, deliveryError: row.deliveryError ?? undefined,
-    })).reverse();
+    }));
+    const known = new Set(rows.map((row: { externalMessageId: string | null }) => row.externalMessageId).filter(Boolean));
+    const dispatched = (await this.dispatchedTo(externalConversationId).catch(() => []))
+      .filter((message) => !known.has(message.externalMessageId))
+      .map((message): ConversationMessage => { const { externalMessageId, ...rest } = message; void externalMessageId; return rest; });
+    return [...messages, ...dispatched].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-limit);
+  }
+
+  /**
+   * Cobrança, avisos e boas-vindas disparados para este número que não estão na conversa. Até 01/12 o disparo não era
+   * gravado na conversa, e o cliente aparecia respondendo "Quero o PIX" a uma mensagem que a tela não mostrava. O
+   * registro de disparos (`outbound_messages`) guarda o nome do modelo, não os valores: o texto sai com "…" no lugar
+   * do nome, do valor e da data. O número é comparado com e sem o nono dígito (o WhatsApp entrega alguns sem ele).
+   */
+  private async dispatchedTo(externalConversationId: string): Promise<Array<ConversationMessage & { externalMessageId: string | null }>> {
+    const digits = externalConversationId.replace(/\D/g, "");
+    if (digits.length < 12 || digits.length > 13) return [];
+    const phones = [...new Set([digits, canonicalPhone(digits)])];
+    const rows: Array<{ template: string; status: string; detail: string | null; createdAt: string; externalMessageId: string | null }> = await this.db.select({
+      template: outboundMessages.template, status: outboundMessages.status, detail: outboundMessages.detail,
+      createdAt: outboundMessages.createdAt, externalMessageId: outboundMessages.externalMessageId,
+    }).from(outboundMessages)
+      .where(and(inArray(outboundMessages.phone, phones), inArray(outboundMessages.status, ["sent", "delivered", "read", "failed"])))
+      .orderBy(desc(outboundMessages.createdAt)).limit(20);
+    return rows.map((row) => ({
+      role: "agent" as ConversationRole, sentBy: "ia", sentByName: AI_SENDER_NAME, createdAt: row.createdAt, externalMessageId: row.externalMessageId,
+      content: `${dispatchedTextForTemplate(row.template) ?? `Aviso automático (${row.template})`}\n\n[Disparo automático — nome, valor e data não ficaram registrados]`,
+      deliveryStatus: row.status, deliveryError: row.status === "failed" ? row.detail ?? undefined : undefined,
+    }));
   }
 
   async getAudit(channel: string, externalConversationId: string): Promise<ConversationAudit | undefined> {

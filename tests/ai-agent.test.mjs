@@ -338,7 +338,7 @@ test("número sem cadastro pede desbloqueio: a IA explica e o IXC nem é consult
   await receber("oi");
   await receber("libera minha internet por favor");
   assert.equal(chamadas, 0);
-  assert.match(textos()[1], /não está no cadastro/);
+  assert.match(textos()[1], /no cadastro de um único contrato/);
 });
 
 test("depois do pedido registrado, 'ok' é despedida: não repete a ficha, não chama o modelo e a conversa fica na fila (caso 1289)", async () => {

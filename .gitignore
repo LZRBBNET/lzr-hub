@@ -58,3 +58,4 @@ backups/
 # Análise do backup da atendente: conversas de cliente (mesmo anonimizadas) não vão para o git
 /data/backup-analise/
 /data/evals/
+/data/inadimplentes/

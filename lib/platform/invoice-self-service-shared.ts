@@ -40,11 +40,11 @@ export interface InvoiceSelfService {
   draft?: string;
 }
 
-export const ASK_CPF_TEXT = "Para te enviar a segunda via com segurança, preciso confirmar o titular. Me diga o CPF (ou CNPJ) do titular do contrato, só os números.";
-export const INVALID_CPF_TEXT = "Esse número não parece um CPF válido. Confere e me manda de novo, só os números?";
-export const MISMATCH_TEXT = "Esse documento não confere com o cadastro deste número de WhatsApp. Um atendente vai te ajudar por aqui.";
-export const UNAVAILABLE_TEXT = "Não consegui consultar seu cadastro agora. Um atendente vai te enviar a segunda via por aqui.";
-export const VERIFIED_HANDOFF_TEXT = "Titular confirmado, obrigado! Um atendente já vai te enviar a segunda via por aqui.";
+export const ASK_CPF_TEXT = "Claro, já te ajudo com isso! 😊 Para mandar a segunda via com segurança, só preciso confirmar quem é o titular: me passa o CPF (ou CNPJ) do titular do contrato, só os números?";
+export const INVALID_CPF_TEXT = "Acho que faltou ou sobrou algum número 😅 Confere pra mim e manda de novo, só os números?";
+export const MISMATCH_TEXT = "Esse documento não bate com o cadastro deste número de WhatsApp. Sem problema: um atendente vai te ajudar por aqui, tá bom?";
+export const UNAVAILABLE_TEXT = "Poxa, não consegui consultar seu cadastro agora, a falha é do nosso lado. Um atendente vai te enviar a segunda via por aqui, tá bom?";
+export const VERIFIED_HANDOFF_TEXT = "Prontinho, titular confirmado, obrigado! Um atendente já vai te enviar a segunda via por aqui.";
 
 /**
  * O documento na fala do cliente: o primeiro número com cara de CPF ou CNPJ,
@@ -92,16 +92,16 @@ const day = (iso: string) => iso.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, "$3/$2/$
  * não for provado com uma fatura real.
  */
 export function invoiceDraft(invoices: InvoicePreviewItem[], pix?: InvoiceSelfService["pix"]): string {
-  if (invoices.length === 0) return "Titular confirmado! Não encontrei fatura em aberto no seu cadastro. Se você recebeu uma cobrança, me mande uma foto que um atendente confere.";
+  if (invoices.length === 0) return "Prontinho, titular confirmado! Boa notícia: não encontrei nenhuma fatura em aberto no seu cadastro 🙌 Se você recebeu alguma cobrança, me manda uma foto que um atendente confere pra você.";
   const lines = invoices.slice(0, 5).map((invoice) => `• vence ${invoice.dueAt ? day(invoice.dueAt) : "sem data"} — ${invoice.value !== null ? money(invoice.value) : "valor não informado"}${invoice.overdue ? " (vencida)" : ""}`);
   const first = invoices[0];
   // PIX primeiro: fatura de gateway (o caso da BBNET) não tem linha digitável no IXC.
   // No backup de Itabaiana o cliente achava que o código era link ("não consigo pagar por esse link"): a explicação
   // vai antes do código, e o código fica por último para sair numa mensagem só dele (`splitPixCode`).
   const code = pix && pix.invoiceId === first.id
-    ? `\n\nPara pagar, copie o código da próxima mensagem e cole no aplicativo do seu banco, na opção *Pix Copia e Cola* (não é link).\nPIX copia e cola da que vence primeiro${first.value !== null ? ` (${money(first.value)})` : ""}:\n${pix.copyPaste}`
+    ? `\n\nÉ bem simples: copie o código da próxima mensagem e cole no aplicativo do seu banco, na opção *Pix Copia e Cola* (não é link). Qualquer dúvida, é só me chamar!\nPIX copia e cola da que vence primeiro${first.value !== null ? ` (${money(first.value)})` : ""}:\n${pix.copyPaste}`
     : first.paymentCode ? `\n\nLinha digitável da que vence primeiro:\n${first.paymentCode}` : "";
-  const intro = invoices.length === 1 ? "Titular confirmado! Você tem 1 fatura em aberto:" : `Titular confirmado! Você tem ${invoices.length} faturas em aberto:`;
+  const intro = invoices.length === 1 ? "Prontinho, titular confirmado! Encontrei 1 fatura em aberto:" : `Prontinho, titular confirmado! Encontrei ${invoices.length} faturas em aberto:`;
   return `${intro}\n${lines.join("\n")}${code}`;
 }
 

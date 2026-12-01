@@ -580,8 +580,8 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       }
       const eligible = verified && /^\s*[\d.\/ -]{11,22}\s*$/.test(text);
       return {
-        text: eligible ? 'Titular confirmado. Para eu conferir a liberação, responda “Pode liberar minha internet”.'
-          : "Não consegui confirmar o titular para a liberação com segurança.",
+        text: eligible ? 'Prontinho, titular confirmado! Para eu conferir a liberação, me responde “Pode liberar minha internet”.'
+          : "Desculpa, não consegui confirmar o titular para a liberação com segurança. Se quiser, um atendente confere com você.",
         status: eligible ? "waiting_customer" : "replied", intent: "financial_unlock",
         label: "Conferência do titular para desbloqueio", handoff: false, clarifying: eligible,
         storedCustomerText: "[documento omitido]",
