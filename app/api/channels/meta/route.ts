@@ -315,13 +315,27 @@ export async function POST(request: Request) {
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.
       agent: !!agentConfig,
       internalDiagnosisOnly: true,
+      // Não habilita outra faixa nem altera as travas de entrega existentes.
+      verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTrustMessage &&
+        process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true",
       // Pedido técnico pronto vira OS no IXC — com auditoria de cada tentativa, inclusive a bloqueada.
       serviceOrder: agentConfig && provider ? async (input) => {
         const result = await openAiServiceOrder({
           enabled: aiServiceOrderEnabled(), provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
           // Cidade → técnicos (tabela da operação, no banco): sem linha para a cidade, a OS nasce sem técnico.
           routes: new DbTechnicianRoutesRepository(db),
-          open: (order, corr) => openServiceOrder({ baseUrl: ixcConfig.ixcBaseUrl!, token: ixcConfig.ixcToken! }, order, corr),
+          open: async (order, corr) => {
+            if (input.verifiedNoConnection) {
+              const [owner, ticket] = await Promise.all([
+                new DbConversationStateRepository(db).get(CHANNEL_NAME, message.phone), tickets.findOpen(CHANNEL_NAME, message.phone),
+              ]);
+              if (!officialTrustMessage || !botMayReply(owner) || ticket?.id !== input.ticketId ||
+                  ticket.stage === "handoff" || ticket.ixcCustomerId !== input.customerId ||
+                  (await lookupCustomer(message.phone))?.id !== input.customerId)
+                throw new Error("SERVICE_ORDER_SCOPE_CHANGED");
+            }
+            return openServiceOrder({ baseUrl: ixcConfig.ixcBaseUrl!, token: ixcConfig.ixcToken! }, order, corr);
+          },
         }, input);
         if (result && result.status !== "skipped") {
           await logUnauthenticatedAction({
