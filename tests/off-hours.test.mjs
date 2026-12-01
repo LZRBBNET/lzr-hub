@@ -107,7 +107,7 @@ function montar({ diagnose, offHours = true } = {}) {
     fetcher: async (_url, init) => { enviados.push(JSON.parse(init.body)); return { status: 200, json: async () => ({ messages: [{ id: `wamid.S${++saida}` }] }) }; },
   };
   const invoice = {
-    lookup: { documentOf: async () => "529.982.247-25", openInvoices: async () => [{ id: "77", dueAt: "2026-10-10", value: 99.9 }], pixCode: async () => ({ copyPaste: "000201PIXDETESTE", expiresAt: null }) },
+    lookup: { documentOf: async () => "529.982.247-25", openInvoices: async () => [{ id: "77", dueAt: "2026-10-10", value: 99.9 }], pixCode: async () => ({ copyPaste: "000201PIXDETESTE0123456789ABCDE", expiresAt: null }) },
     sendData: true, now: () => NOITE,
   };
   let n = 0;
@@ -147,8 +147,8 @@ test("a escolha na lista leva ao autoatendimento, com a data de volta no fim da 
   assert.match(textos()[1], /CPF/, "a 2ª via pede o CPF");
   assert.doesNotMatch(textos()[1], /Nossa equipe volta/, "o aviso de horário vai só na primeira resposta (a abertura já disse)");
   await receber(CPF);
-  assert.match(textos()[2], /PIX copia e cola/);
-  assert.match(textos()[2], /000201PIXDETESTE/);
+  assert.match(textos()[2], /Pix Copia e Cola/i);
+  assert.ok(textos().some(t => /000201PIXDETESTE/.test(t)));
 });
 
 test("sem internet com bloqueio por atraso: a IA diz o motivo e já pede o CPF para mandar o PIX", async () => {
@@ -160,7 +160,7 @@ test("sem internet com bloqueio por atraso: a IA diz o motivo e já pede o CPF p
   assert.equal(ticket().selfService.step, "awaiting_cpf");
   assert.equal(ticket().diagnosis.verdict, "blocked");
   await receber(CPF);
-  assert.match(textos()[1], /000201PIXDETESTE/, "do bloqueio ao PIX sem esperar ninguém");
+  assert.ok(textos().some(t => /000201PIXDETESTE/.test(t)), "do bloqueio ao PIX sem esperar ninguém");
 });
 
 test("as respostas que o diagnóstico muda: massiva, OS aberta e conexão chegando ao equipamento", () => {

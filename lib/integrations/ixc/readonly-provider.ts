@@ -522,9 +522,10 @@ export class IxcReadonlyProvider {
    * "Financeiro do cliente" da coleção Postman da IXC: liberada (a não liberada
    * fica oculta até para o próprio IXC) e nem recebida nem cancelada. Uma consulta.
    */
-  async listOpenInvoicesOf(customerId:string,correlationId:string,limit=10){
+  async listOpenInvoicesOf(customerId:string,correlationId:string,limit=10,requireComplete=false){
     const filters:GridFilter[]=[{TB:"fn_areceber.liberado",OP:"=",P:"S"},{TB:"fn_areceber.status",OP:"=",P:"A"}];
-    const {records}=await this.readPage("listInvoices",endpoints.listInvoices,"fn_areceber.id_cliente",customerId,correlationId,limit,customerId,{oper:"=",sortname:"fn_areceber.data_vencimento",sortorder:"asc",gridParam:filters});
+    const {records,coverage}=await this.readPage("listInvoices",endpoints.listInvoices,"fn_areceber.id_cliente",customerId,correlationId,limit,customerId,{oper:"=",sortname:"fn_areceber.data_vencimento",sortorder:"asc",gridParam:filters});
+    if (requireComplete && !coverage.complete) throw new IxcReadonlyError("IXC_INVOICE_LIST_INCOMPLETE");
     return records.map(IxcInvoiceMapper.map);
   }
   /**

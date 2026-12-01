@@ -937,7 +937,8 @@ async function triageTurn(
   const handoff = !turn.clarifying && (turn.handoff ?? promisesHuman(turn.text));
   // O aviso de horário só deixa de sair, no modo autônomo, quando a IA resolveu: lá ele se repetiria a cada fala.
   const footer = options.triage?.footer({ clarifying: !!turn.clarifying, handoff: agent ? handoff : undefined });
-  const text = footer ? `${turn.text}\n\n${footer}` : turn.text;
+  const pix = turn.text.match(/\n(000201\S{20,})\s*$/);
+  const text = footer ? pix ? `${turn.text.slice(0, pix.index)}\n\n${footer}\n${pix[1]}` : `${turn.text}\n\n${footer}` : turn.text;
   const delivery = await deliver(options, input, text, turn.interactive);
   // Lista clicável: o histórico mostra também as opções, que não estão no corpo.
   const shown = turn.interactive ? `${text}\n\n${listAsText(turn.interactive)}` : text;
