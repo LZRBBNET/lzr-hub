@@ -678,6 +678,43 @@ ${footer}` : opened;
 }
 
 const normalizedActionText = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
+
+/** Fala que é de problema técnico ou pedido de visita, mesmo quando o classificador pôs outro assunto (o do David ficou "fora de escopo"). */
+const TECHNICAL_TALK = /\b(?:sem (?:internet|net|sinal|conexao)|(?:tudo )?sem funcionar|nao (?:funciona|esta funcionando|ta funcionando|pega)|caiu|tecnico|visita|venha aqui|vir aqui|vem aqui|manda(?:r)? alguem|fio|roteador|caixinha|luz(?:inha)? vermelha|lenta|wi-?fi)\b/;
+const lastCustomerTexts = (rows: ChannelMessageRow[], count: number) => rows.filter((row) => row.role === "customer").slice(-count).map((row) => row.content);
+
+/**
+ * O cliente perdeu a paciência: CAIXA ALTA, "já falei", "o técnico não sou eu", "quantas vezes", pedido insistente de
+ * alguém vir. A partir daí a IA não pergunta mais nada no pedido técnico.
+ */
+export function customerIrritated(text: string, rows: ChannelMessageRow[] = []): boolean {
+  const letters = text.replace(/[^\p{L}]/gu, "");
+  const upper = letters.replace(/[^\p{Lu}]/gu, "").length;
+  const shouting = (value: string) => { const l = value.replace(/[^\p{L}]/gu, ""); return l.length >= 12 && l.replace(/[^\p{Lu}]/gu, "").length / l.length >= 0.7; };
+  if (letters.length >= 12 && upper / letters.length >= 0.7 && lastCustomerTexts(rows, 3).some(shouting)) return true;
+  const own = normalizedActionText(text);
+  return /\b(?:ja (?:falei|disse|respondi|expliquei)|(?:o )?tecnico (?:nao )?sou eu|nao sou (?:eu )?(?:o )?tecnico|quantas vezes|de novo essa pergunta|para de perguntar|chega de pergunta|absurdo|palhacada|ridiculo|pelo amor de deus|que saco|cansei|manda (?:logo )?(?:alguem|o tecnico|um tecnico)|preciso que (?:alguem|um tecnico) venha|so (?:quero|preciso) (?:que venha|do tecnico|de um tecnico))\b/.test(own)
+    || /!{3,}/.test(text);
+}
+
+/** A resposta repete uma pergunta que a IA já fez nesta conversa (mesmas palavras, quase todas). */
+export function repeatsEarlierQuestion(reply: string, rows: ChannelMessageRow[]): boolean {
+  if (!reply.includes("?")) return false;
+  const words = (value: string) => new Set(normalizedActionText(value).replace(/[^a-z0-9 ]/g, " ").split(" ").filter((word) => word.length > 3));
+  const mine = words(reply.slice(Math.max(0, reply.lastIndexOf(".", reply.indexOf("?")) + 1)));
+  if (mine.size < 3) return false;
+  return rows.filter((row) => row.role === "agent").slice(-6).some((row) => {
+    const theirs = words(row.content);
+    const shared = [...mine].filter((word) => theirs.has(word)).length;
+    return shared / mine.size >= 0.6;
+  });
+}
+
+/** A ficha do pedido fechado por irritação: o relato do cliente, sem dado pessoal, e o que falta como "não sei". */
+function irritatedSummary(text: string, rows: ChannelMessageRow[]): string {
+  const relato = [...lastCustomerTexts(rows, 3), text].map((value) => sanitizeHandoffText(value).replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ").slice(0, 400);
+  return `Cliente pediu visita técnica e se irritou com as perguntas: a IA fechou o pedido com o que tinha, sem perguntar mais.\nRelato do cliente: ${relato}\nPrecisa subir em poste ou telhado: não sei\nMelhor período: qualquer`;
+}
 const trustRequestVerb = /\b(?:pode(?:riam?|m)?\s+(?:desbloquear|liberar)|consegue\s+(?:desbloquear|liberar)|quero\s+(?:desbloquear|liberar|o desbloqueio|a liberacao)|preciso\s+(?:desbloquear|liberar|do desbloqueio|da liberacao)|(?:libera|libere|desbloqueia|desbloqueie))\b/;
 const trustTarget = /\b(?:internet|conexao|sinal|(?:por|de|em) confianca|(?:liberacao|desbloqueio) temporari[oa])\b/;
 const unrelatedAction = /\b(?:nao|nem)\s+(?:(?:quero|pode|precisa|tente)\s+)?(?:me\s+)?(?:desbloquear|liberar|desbloqueie|libere|libera|desbloqueia)\b|\b(?:se eu pedir|como faco para|como funciona|o que significa|esquece|desisti|na verdade (?:quero|preciso)|era (?:so|um teste)|nao (?:e|era) para|(?:quero|manda|envie|me passa)\s+(?:(?:o|a|um|uma|meu|minha)\s+)?(?:pix|boleto|segunda via))\b|\b(?:pagando|se (?:eu )?pagar|depois (?:que|de) (?:eu )?pagar|quando (?:eu )?pagar|ja paguei|paguei|fiz o pagamento|realizei o pagamento|ja libera|liberou|desbloqueou)\b/;
@@ -804,10 +841,22 @@ async function doubtBotTurn(
   if (already) result = { ...result, text: technical
     ? "Já está anotado, com o período que você escolheu. O técnico entra em contato antes de ir, para combinar o dia e confirmar se tem alguém em casa. Se precisar de mais alguma coisa, é só me chamar."
     : "Já está anotado, tá bom? A equipe da BBNET continua por aqui. Se precisar de mais alguma coisa, é só me chamar.", state: "ongoing" };
+  // Cliente irritado num problema técnico, ou a IA prestes a repetir uma pergunta (David, 30/11: "ESTÁ TUDO SEM
+  // FUNCIONAR, E PRECISO QUE ALGUEM VENHA AQUI", "O TECNICO NÃO SOU EU NÃO", e a IA perguntou do fio de novo). Regra
+  // do Vinícius (01/12): nunca repetir, e já gerar a OS. O pedido fecha com o que se sabe; o que falta vira "não sei".
+  let requestIntent = classified.intent;
+  if (!trustAction && !!bot.agent && result.state === "ongoing" && !already && !options.triage?.context?.().registered) {
+    const rows = agentInput?.rows ?? [];
+    const technicalTalk = technical || TECHNICAL_TALK.test(normalizedActionText([input.text, ...lastCustomerTexts(rows, 4)].join(" ")));
+    if (technicalTalk && (customerIrritated(input.text, rows) || repeatsEarlierQuestion(result.text, rows))) {
+      requestIntent = (technical ? (options.triage?.context?.().topic ?? classified.intent) : "technical_visit") as Intent;
+      result = { ...result, state: "request_complete", text: "Entendi, me desculpa pelas perguntas! Já vou deixar a visita técnica registrada pra você.", summary: irritatedSummary(input.text, rows) };
+    }
+  }
   const request = !trustAction && !!bot.agent && result.state === "request_complete";
-  if (request) await options.triage?.registerRequest?.(result.summary ?? result.text, classified.intent).catch(() => undefined);
+  if (request) await options.triage?.registerRequest?.(result.summary ?? result.text, requestIntent).catch(() => undefined);
   // Pedido técnico pronto: a OS sai no IXC antes da confirmação — o "abri a OS nº X" só é dito com o número na mão.
-  const serviceOrder = request ? await options.triage?.openServiceOrder?.(classified.intent).catch(() => undefined) : undefined;
+  const serviceOrder = request ? await options.triage?.openServiceOrder?.(requestIntent).catch(() => undefined) : undefined;
   // A resposta pode prometer um atendente mesmo sem pedido completo: isso também deixa a conversa na fila.
   const handoff = !trustAction && !!bot.agent && (request || already || promisesHuman(result.text));
   // Pedido de desbloqueio: o desfecho real (liberou, negou pela regra, falta o CPF) vem do sistema, não do modelo.
@@ -826,7 +875,7 @@ async function doubtBotTurn(
     try { options.onTrustActionStage?.(stage); } catch { /* diagnostics do not change the response */ }
     result = { ...result, text: text ?? "Não consegui verificar a solicitação de liberação. Não tenho uma confirmação do sistema.", sources: [] };
   }
-  const footer = options.triage?.footer(request ? { request: classified.intent, serviceOrder } : bot.agent ? { handoff } : undefined);
+  const footer = options.triage?.footer(request ? { request: requestIntent, serviceOrder } : bot.agent ? { handoff } : undefined);
   const text = footer ? `${result.text}
 
 ${footer}` : result.text;
