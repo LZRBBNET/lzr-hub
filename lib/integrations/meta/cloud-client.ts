@@ -56,6 +56,13 @@ export function describeMetaError(code: number | undefined, detail?: string, htt
   if (code === 131047) return { kind: "window_closed", reason: "Passaram mais de 24 horas desde a última mensagem do cliente. A Meta só aceita texto livre dentro dessa janela." };
   if (code === 131030) return { kind: "not_allowed", reason: "A conta da Meta ainda só envia para números cadastrados como destinatários de teste." };
   if (code === 131026) return { kind: "invalid_recipient", reason: "A mensagem não pôde ser entregue: o número pode não ter WhatsApp ou estar indisponível." };
+  // Modelos (boas-vindas, pesquisa, cobrança, avisos) são cobrados desde a primeira mensagem: sem forma de pagamento
+  // na conta da Meta, ela aceita o envio e recusa a entrega com este código (memória de 18/11/2026).
+  if (code === 131042) return { kind: "rejected", reason: "A Meta não entregou por falta de forma de pagamento na conta do WhatsApp (código 131042). Cadastre um cartão no Billing Hub da Meta." };
+  if (code === 131049) return { kind: "rejected", reason: "A Meta segurou a mensagem para não saturar o cliente com mensagens de empresas (código 131049). Tente mais tarde; frequente em modelo de marketing." };
+  if (code === 131050) return { kind: "rejected", reason: "O cliente pediu à Meta para não receber mensagens de marketing (código 131050)." };
+  if (code === 132001) return { kind: "rejected", reason: "O modelo não existe ou não está aprovado nesse idioma na conta da Meta (código 132001)." };
+  if (code === 132000) return { kind: "rejected", reason: "O número de variáveis não bate com o modelo aprovado na Meta (código 132000)." };
   if (code === 190 || code === 102 || httpStatus === 401) return { kind: "invalid_token", reason: "A autorização de envio da Meta é inválida ou expirou. Avise quem administra a integração." };
   if (code === 130429 || code === 131056 || httpStatus === 429) return { kind: "rate_limited", reason: "A Meta limitou a taxa de envio. Tente de novo em instantes." };
   const text = String(detail ?? "").slice(0, 200);
