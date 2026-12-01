@@ -223,3 +223,15 @@ test("reenvio: solta a reserva do aviso que não chegou; entregue ou lido fica",
   assert.equal(await repository.release("welcome", "45445", "45445"), false, "entregue não reenvia");
   assert.equal((await repository.recent(5))[0].status, "delivered");
 });
+
+test("boas-vindas com trava de teste: o ponto não passa por quem a trava barrou", async () => {
+  const novos = [contato("21801", { createdAt: "2026-11-18 09:00:00" }), contato("21802", { createdAt: "2026-11-18 09:10:00" })];
+  const { run, enviados, cursor } = welcomeCenario(novos);
+  cursor.value = 21800;
+  await run({ onlyTo: new Set([canonicalPhone(whatsappNumber(novos[1].mobile))]) });
+  assert.equal(enviados.length, 1, "o número de teste recebe");
+  assert.equal(cursor.value, 21800, "o 21801 (barrado) continua à frente do ponto");
+  await run();
+  assert.deepEqual(enviados.map((item) => item.to), [whatsappNumber(novos[1].mobile), whatsappNumber(novos[0].mobile)], "sem a trava, o barrado recebe e o de teste não repete");
+  assert.equal(cursor.value, 21802);
+});

@@ -37,6 +37,8 @@ export interface OutboundRepository {
   sentSince(isoDate: string): Promise<number>;
   /** As últimas mensagens disparadas, com o recibo da Meta — para conferir um teste sem abrir o banco. */
   recent(limit: number): Promise<Array<{ kind: string; refId: string; customerId: string; phone: string; template: string; status: string; detail: string | null; createdAt: string; updatedAt: string }>>;
+  /** Quantas por tipo, recibo e dia (Brasília) — o tamanho de cada rodada sem abrir o banco. */
+  summary(): Promise<Array<{ kind: string; status: string; day: string; total: number }>>;
   /** Apaga a reserva de um aviso que não chegou, para a próxima rodada tentar de novo. Entregue ou lido não sai. */
   release(kind: string, refId: string, customerId: string): Promise<boolean>;
   /** Já saiu este tipo de aviso para este número desde `isoDate`? (pesquisa: uma por semana por número). */
@@ -72,6 +74,12 @@ export class DbOutboundRepository implements OutboundRepository {
     return this.db.select({ kind: outboundMessages.kind, refId: outboundMessages.refId, customerId: outboundMessages.customerId, phone: outboundMessages.phone,
       template: outboundMessages.template, status: outboundMessages.status, detail: outboundMessages.detail, createdAt: outboundMessages.createdAt, updatedAt: outboundMessages.updatedAt })
       .from(outboundMessages).orderBy(desc(outboundMessages.createdAt)).limit(limit);
+  }
+  async summary() {
+    const day = sql<string>`to_char((${outboundMessages.createdAt})::timestamptz at time zone 'America/Sao_Paulo', 'YYYY-MM-DD')`;
+    const rows = await this.db.select({ kind: outboundMessages.kind, status: outboundMessages.status, day, total: sql<number>`count(*)` })
+      .from(outboundMessages).groupBy(outboundMessages.kind, outboundMessages.status, day).orderBy(desc(day));
+    return rows.map((row: { kind: string; status: string; day: string; total: number }) => ({ ...row, total: Number(row.total) }));
   }
   async release(kind: string, refId: string, customerId: string) {
     const rows = await this.db.delete(outboundMessages)
@@ -110,6 +118,15 @@ export class MemoryOutboundRepository implements OutboundRepository {
   async recipients(kind: string, refId: string) { return this.rows.filter((row) => row.kind === kind && row.refId === refId && row.status === "sent").map(({ customerId, phone }) => ({ customerId, phone })); }
   async sentSince(isoDate: string) { return this.rows.filter((row) => row.status === "sent" && row.createdAt >= isoDate).length; }
   async recent(limit: number) { return [...this.rows].reverse().slice(0, limit).map((row) => ({ ...row, updatedAt: row.createdAt })); }
+  async summary() {
+    const map = new Map<string, { kind: string; status: string; day: string; total: number }>();
+    for (const row of this.rows) {
+      const key = `${row.kind}|${row.status}|${row.createdAt.slice(0, 10)}`;
+      const entry = map.get(key) ?? { kind: row.kind, status: row.status, day: row.createdAt.slice(0, 10), total: 0 };
+      entry.total++; map.set(key, entry);
+    }
+    return [...map.values()];
+  }
   async release(kind: string, refId: string, customerId: string) {
     const index = this.rows.findIndex((row) => row.kind === kind && row.refId === refId && row.customerId === customerId && row.status !== "delivered" && row.status !== "read");
     if (index < 0) return false;
@@ -271,7 +288,15 @@ export async function runWelcomeMessages(options: OutboundRunOptions & { provide
   if (!budget) return report;
   const created = await options.provider.listCustomersCreatedAfter(start, WELCOME_PER_RUN, options.correlationId);
   const stats = report.stages.welcome ??= { candidates: 0, sent: 0, skipped: {} };
+  // Com a trava de teste, o ponto não passa por quem ela barrou: ao tirar a trava, esses cadastros ainda recebem
+  // (dentro dos 3 dias). Em 01/12 três clientes novos ficariam sem boas-vindas para sempre por causa de um teste.
+  let held = false;
   for (const customer of created) {
+    const phone = whatsappNumber(customer.whatsapp, customer.mobile);
+    if (options.onlyTo && !(phone && options.onlyTo.has(canonicalPhone(phone)))) {
+      stats.candidates++; bump(stats.skipped, "fora_do_teste"); held = true;
+      continue;
+    }
     const createdAt = Date.parse(String(customer.createdAt).replace(" ", "T") + (customer.createdAt.length <= 10 ? "T12:00:00-03:00" : "-03:00"));
     const old = !Number.isFinite(createdAt) || at.getTime() - createdAt > WELCOME_MAX_AGE_DAYS * 86_400_000;
     if (old) { stats.candidates++; bump(stats.skipped, "cadastro_antigo"); }
@@ -279,7 +304,7 @@ export async function runWelcomeMessages(options: OutboundRunOptions & { provide
       report.stoppedBy ??= "max_per_run";
       return report;
     }
-    if (!options.dryRun) await options.cursor.save(Number(customer.id), options.correlationId);
+    if (!options.dryRun && !held) await options.cursor.save(Number(customer.id), options.correlationId);
   }
   return report;
 }
