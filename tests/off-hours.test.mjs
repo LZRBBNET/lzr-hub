@@ -59,7 +59,7 @@ test("a volta do atendimento pula o feriado", () => {
 });
 
 test("no feriado a abertura diz que é feriado", () => {
-  assert.match(offHoursMenuText(new Date("2026-11-20T13:00:00Z")), /Hoje é feriado \(Dia da Consciência Negra\)\. Ele volta segunda-feira às 8h/);
+  assert.match(offHoursMenuText(new Date("2026-11-20T13:00:00Z")), /Hoje é feriado \(Dia da Consciência Negra\)\. Ela volta segunda-feira às 8h/);
   assert.doesNotMatch(offHoursMenuText(new Date("2026-11-21T13:00:00Z")), /feriado/, "sábado não é anunciado como feriado");
 });
 
@@ -131,7 +131,7 @@ test("fora do horário, a abertura vai como lista clicável dizendo quando há g
   const result = await receber("oi");
   assert.equal(result.status, "clarifying");
   assert.equal(enviados[0].type, "interactive", "lista clicável, não texto numerado");
-  assert.match(enviados[0].interactive.body.text, /das 8h às 12h e das 14h às 18h\. Ele volta amanhã às 8h/);
+  assert.match(enviados[0].interactive.body.text, /das 8h às 12h e das 14h às 18h\. Ela volta amanhã às 8h/);
   assert.match(enviados[0].interactive.body.text, /Protocolo do atendimento:/);
   assert.equal(enviados[0].interactive.action.sections[0].rows.length, TRIAGE_LIST.rows.length);
   const historico = await channel.getHistory(CHANNEL_NAME, CLIENTE);
@@ -145,7 +145,7 @@ test("a escolha na lista leva ao autoatendimento, com a data de volta no fim da 
   await receber("Segunda via ou PIX");
   assert.equal(ticket().intent, "financial_invoice");
   assert.match(textos()[1], /CPF/, "a 2ª via pede o CPF");
-  assert.match(textos()[1], /Nosso atendimento com pessoas volta amanhã às 8h/);
+  assert.doesNotMatch(textos()[1], /Nossa equipe volta/, "o aviso de horário vai só na primeira resposta (a abertura já disse)");
   await receber(CPF);
   assert.match(textos()[2], /PIX copia e cola/);
   assert.match(textos()[2], /000201PIXDETESTE/);
@@ -155,7 +155,7 @@ test("sem internet com bloqueio por atraso: a IA diz o motivo e já pede o CPF p
   const bloqueado = async () => diagnoseConnection({ logins: [{ id: "1", contractId: "9", online: false }], contracts: [{ id: "9", status: "A", internetStatus: "CA", trustUnlockActive: false }], openServiceOrders: [] }, []);
   const { receber, textos, ticket } = montar({ diagnose: bloqueado });
   await receber("estou sem internet desde ontem");
-  assert.match(textos()[0], /bloqueada por pendência financeira/);
+  assert.match(textos()[0], /bloqueada por uma fatura em aberto/);
   assert.match(textos()[0], /CPF do titular/);
   assert.equal(ticket().selfService.step, "awaiting_cpf");
   assert.equal(ticket().diagnosis.verdict, "blocked");
@@ -168,9 +168,9 @@ test("as respostas que o diagnóstico muda: massiva, OS aberta e conexão chegan
   const massiva = diagnosisReply(diagnoseConnection(base, [{ title: "Rompimento", city: "Itabaiana", neighborhood: "Centro", startedAt: "2026-11-17T20:00:00Z" }]), true);
   assert.match(massiva.text, /instabilidade na rede da sua região \(Centro\)/);
   const os = diagnosisReply(diagnoseConnection({ ...base, openServiceOrders: [{ id: "555", status: "A" }] }, []), true);
-  assert.match(os.text, /chamado técnico aberto para você \(nº 555\)/);
+  assert.match(os.text, /chamado técnico aberto \(nº 555\)/);
   const online = diagnosisReply(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: true }] }, []), true);
-  assert.match(online.text, /chegando até o seu equipamento/);
+  assert.match(online.text, /chegando certinho até a sua casa/);
   assert.equal(diagnosisReply(diagnoseConnection(base, []), true), undefined, "offline sem causa conhecida segue a resposta aprovada (reinício)");
 });
 
@@ -186,6 +186,6 @@ test("dentro do horário nada muda: menu numerado em texto, sem aviso de horári
   const { receber, enviados } = montar({ offHours: false });
   await receber("oi");
   assert.equal(enviados[0].type, "text");
-  assert.match(enviados[0].text.body, /responda com o número do assunto/);
+  assert.match(enviados[0].text.body, /responde com o número do assunto/);
   assert.doesNotMatch(enviados[0].text.body, /volta amanhã/);
 });

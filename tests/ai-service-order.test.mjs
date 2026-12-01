@@ -104,8 +104,8 @@ test("IXC recusa (HTTP 200 com type error): bloqueado no ledger, sem afirmar OS 
 
 test("o que o cliente lê: OS aberta com número, OS já existente, ou pedido registrado", () => {
   const tarde = new Date("2026-11-18T17:00:00Z"); // quarta, 14h em Brasília
-  assert.equal(requestFooter("P1", "tecnico", tarde, { id: "301041" }), "Abri a ordem de serviço nº 301041 (protocolo P1). Antes de sair para o atendimento, o técnico vai entrar em contato para confirmar se tem alguém em casa.");
-  assert.match(requestFooter("P1", "tecnico", tarde, { id: "555", existing: true }), /Você já tem uma ordem de serviço aberta, nº 555/);
+  assert.equal(requestFooter("P1", "tecnico", tarde, { id: "301041" }), "Prontinho, abri a ordem de serviço nº 301041 (protocolo P1)! 🙌 Antes de sair, o técnico vai te ligar para confirmar se tem alguém em casa.");
+  assert.match(requestFooter("P1", "tecnico", tarde, { id: "555", existing: true }), /Você já tem uma ordem de serviço aberta, a nº 555/);
   assert.match(requestFooter("P1", "comercial", tarde), /Seu pedido ficou registrado no protocolo P1, e a equipe de comercial dá continuidade/);
 });
 

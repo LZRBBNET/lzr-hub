@@ -26,13 +26,13 @@ for(const [intent,message] of [['financial_payment','Não paguei ainda'],['finan
  assert.doesNotMatch(text,/já (?:foi|enviei|baixei|desbloqueei)|pagamento confirmado|acordo aprovado|vou encaminhar|retornamos|sua conexão está bloqueada|pode enviar|R\$|10 minutos/);
 });
 test('disputed bill and explicit human request retain precedence',()=>{
- assert.match(resolveSupportReply({intent:'financial_invoice',message:'Não reconheço essa cobrança',history:[]}),/não reconhece/);
+ assert.match(resolveSupportReply({intent:'financial_invoice',message:'Não reconheço essa cobrança',history:[]}),/conferir essa cobrança/);
  assert.match(resolveSupportReply({intent:'human_handoff',message:'quero um atendente',history:[]}),/atendente/);
 });
 test('channel observation stays silent and safe with stale financial overrides',async()=>{
  const r=new MemoryChannelRepository();let sends=0;const original=globalThis.fetch;globalThis.fetch=async()=>{throw Error('NETWORK_FORBIDDEN');};
  try {const result=await processChannelMessage(r,{externalConversationId:'synthetic-finance',text:'Já paguei a fatura',idempotencyKey:'financial-safety',correlationId:'synthetic'},undefined,{autoReply:false,templates:{financial_payment:'Pagamento confirmado, já liberei.'},send:async()=>{sends++;throw Error('NO_SEND');}});
- assert.equal(result.response,null);assert.equal(result.autoReply,false);assert.equal(sends,0);assert.match(result.suggestion,/não tenho confirmação de baixa/);assert.doesNotMatch(result.suggestion,/Pagamento confirmado|já liberei/);
+ assert.equal(result.response,null);assert.equal(result.autoReply,false);assert.equal(sends,0);assert.match(result.suggestion,/aparecer no sistema/);assert.doesNotMatch(result.suggestion,/Pagamento confirmado|já liberei/);
  }finally{globalThis.fetch=original;}
 });
 

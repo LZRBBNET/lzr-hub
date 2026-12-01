@@ -1,7 +1,7 @@
 import { servicePreferences } from "../agent/service-preferences.ts";
 import { asksRestart, troubleshootingContext, supportRequest, supportReportSummary, negatesSupportRequest, pendingSupportRequest } from "../agent/troubleshooting-context.ts";
 import type { ChatMessage, Intent } from "../agent/types.ts";
-import { isProtectedFinancialReply, resolveReply, validateReplyText, type ReplyOverrides } from "./reply-templates-shared.ts";
+import { BILLING_DISPUTE_REPLY, PAYMENT_PROMISE_REPLY, isProtectedFinancialReply, resolveReply, validateReplyText, type ReplyOverrides } from "./reply-templates-shared.ts";
 
 /**
  * Small, deterministic adaptations of approved replies. This is NOT model
@@ -13,6 +13,16 @@ const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u0
 
 export function asksAiIdentity(message: string): boolean {
   return /\b(?:voce|vc|voces|vcs) (?:e|eh|sao) (?:um |uma )?(?:robo|bot|ia|inteligencia artificial|humano|humana|pessoa)\b|\bestou falando com (?:um |uma )?(?:robo|bot|ia|humano|humana|pessoa)\b/.test(normalize(message));
+}
+
+/**
+ * O cliente diz quando vai pagar ("só tenho o dinheiro dia 12", "sexta eu pago", "amanhã faço o PIX"). Em 01/12 isso
+ * ganhava "ainda não tenho confirmação de baixa", como se ele tivesse dito que já pagou.
+ */
+export function promisesPayment(message: string): boolean {
+  const text = normalize(message);
+  if (/\b(?:ja paguei|paguei|pago ontem|fiz o pagamento|fiz o pix|ja fiz)\b/.test(text) && !/\b(?:vou|vai|irei)\b/.test(text)) return false;
+  return /\b(?:(?:amanha|depois|mais tarde|sexta|segunda) (?:eu )?(?:faco|pago|mando|transfiro)|vou pagar|vai pagar|irei pagar|pago (?:amanha|sexta|segunda|terca|quarta|quinta|sabado|semana que vem|dia \d{1,2}|no dia)|faco o pix (?:amanha|depois|mais tarde|dia)|(?:so|apenas) (?:vou )?(?:ter|tenho|recebo|receber)|(?:quando|assim que) (?:eu )?(?:receber|recebo|cair)|esperando (?:o pagamento|o dinheiro|o salario|cair)|(?:da|de) (?:pra|para) esperar|pode(?:m)? esperar|esperasse|(?:ate|na) (?:sexta|segunda|terca|quarta|quinta|sabado|dia \d{1,2})|dia \d{1,2} (?:eu )?pago|mais tarde (?:eu )?pago|pagar mais tarde|deixa liberado)\b/.test(text);
 }
 
 export function requestsHuman(message: string): boolean {
@@ -37,8 +47,8 @@ function resolveSupportReplyContent(input: SupportReplyInput): string {
   if (input.intent !== "unauthorized_request") {
     if (preference.directThreat || preference.ambiguousThreat) return "Essa mensagem precisa da avaliação de um responsável. O atendimento pode continuar com a equipe, sem prolongar os testes por aqui.";
     if (preference.nonContractCancellation) return "A menção a esse pedido ou item precisa ser conferida por um atendente, sem presumir que você deseja cancelá-lo. Não há alteração confirmada por aqui.";
-    if (preference.dispute) return "Entendo sua preocupação. A cobrança que você não reconhece precisa ser conferida por um atendente antes de qualquer conclusão.";
-    if (preference.explicitCancellation) return "Entendi seu pedido de cancelamento. Ele precisa ser tratado por um atendente; ainda não há cancelamento confirmado por aqui.";
+    if (preference.dispute) return BILLING_DISPUTE_REPLY;
+    if (preference.explicitCancellation) return "Entendi o seu pedido de cancelamento, e sinto muito que esteja saindo. Um atendente vai cuidar disso com você por aqui.";
     if (preference.persistentInsult) return "Quero ajudar a resolver, mas precisamos continuar sem ofensas pessoais. O caso precisa da avaliação de um atendente; o atendimento continua disponível.";
   }
 
@@ -67,6 +77,7 @@ function resolveSupportReplyContent(input: SupportReplyInput): string {
 
   // No operational receipt is passed here. Saved prose cannot prove a payment,
   // invoice delivery, agreement, unlock or future handoff/return.
+  if (["financial_payment", "financial_unlock", "financial_discount_request", "financial_invoice", "financial_pix"].includes(input.intent) && promisesPayment(input.message)) return PAYMENT_PROMISE_REPLY;
   if (isProtectedFinancialReply(input.intent)) return resolveReply(input.intent, input.templates);
 
   const context = troubleshootingContext(input.message, input.history);
@@ -86,6 +97,9 @@ function resolveSupportReplyContent(input: SupportReplyInput): string {
   const customer = [...context.recent.filter((turn) => turn.role === "customer").map((turn) => turn.content), input.message];
   const agents = context.recent.filter((turn) => turn.role === "agent").map((turn) => normalize(turn.content));
 
+  // 01/12: "Onde você está?" virou "não consigo ajudar com esse outro assunto". É a pergunta da loja.
+  if ((input.intent === "out_of_scope" || input.intent === "general_information") && /\bonde (?:(?:e|fica|ficam) (?:a |as )?(?:loja|lojas|bbnet|voces?|vcs?)|(?:voces?|vcs?) (?:fica|ficam|esta|estao|e)|voce esta|e o endereco|fica o escritorio)\b|\bendereco da (?:loja|bbnet)\b/.test(normalize(input.message)))
+    return "A BB NET tem loja em várias cidades 😊 Me diz de qual cidade você é, que te passo onde fica a loja mais perto.";
   if (input.intent === "unauthorized_request" || input.intent === "out_of_scope"
     || input.intent === "human_handoff" || input.intent === "cancellation_risk"
     || input.intent.startsWith("financial_")) return resolveReply(input.intent);
@@ -150,7 +164,7 @@ function resolveSupportReplyContent(input: SupportReplyInput): string {
     return "Quero ajudar com a conexão. Qual problema você está percebendo na internet?";
   }
   if (input.intent === "general_information" && agents.length > 0) {
-    return "Ainda não consegui identificar o que você precisa. Um atendente pode continuar a partir desta conversa, sem começar tudo de novo.";
+    return "Não entendi muito bem, me desculpa 😅 Pode me contar com outras palavras? Se preferir, um atendente continua daqui, sem precisar começar de novo.";
   }
   return resolveReply(input.intent, technicalTemplates);
 }

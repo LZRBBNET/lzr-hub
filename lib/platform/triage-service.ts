@@ -1,3 +1,5 @@
+import { servicePreferences } from "../agent/service-preferences.ts";
+import { promisesPayment } from "./support-reply.ts";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import { supportTickets } from "../../db/schema.ts";
@@ -18,7 +20,7 @@ export type TrustUnlocker = (input: AiTrustUnlockInput) => Promise<TrustUnlockOu
 /** Abre a OS no IXC pelo pedido que a IA montou. Injetado: a triagem não conhece o IXC. */
 export type ServiceOrderOpener = (input: AiServiceOrderInput) => Promise<AiServiceOrderResult | undefined>;
 import {
-  ASK_CPF_TEXT, INVALID_CPF_TEXT, INVOICE_INTENTS, MAX_CPF_ATTEMPTS, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT,
+  ASK_CPF_TEXT, CPF_REMINDER_TEXT, INVALID_CPF_TEXT, INVOICE_INTENTS, MAX_CPF_ATTEMPTS, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT,
   extractDocument, invoiceDraft, type InvoiceSelfService,
 } from "./invoice-self-service-shared.ts";
 import {
@@ -322,9 +324,15 @@ export function awaitingCpf(ticket: TicketRow): boolean {
  * sem cadastro do número, não há com o que conferir o CPF, e o atendimento segue
  * para o financeiro como antes.
  */
-function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: InvoiceOptions | undefined): Pick<TriageHooks, "intercept" | "afterClassify"> {
-  const canVerify = () => !!invoice && ticket.identification === "identified" && !!ticket.ixcCustomerId
-    && ticket.selfService?.step !== "verified" && ticket.selfService?.step !== "mismatch";
+const CPF_PENDING_ACK = /^(ok+|okay|t[aá]|certo|beleza|blz|sim|vou (ver|pegar|olhar)|j[aá] (mando|envio|te mando)|um (momento|minuto)|aguard[ae]|pera[ií]?|s[oó] um (momento|minuto))[\s.!,]*$/i;
+
+function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: InvoiceOptions | undefined, byDocument?: DocumentLookup): Pick<TriageHooks, "intercept" | "afterClassify"> {
+  const open = () => ticket.selfService?.step !== "verified" && ticket.selfService?.step !== "mismatch";
+  // Telefone em mais de um cadastro (01/12: 10 "Quero o PIX" ficaram sem saída por isso): o CPF escolhe entre os
+  // cadastros que têm ESTE telefone. CPF de cadastro sem o telefone não vale para fatura — a regra continua sendo
+  // telefone e CPF do mesmo cadastro, só que o telefone deixou de precisar ser único.
+  const ambiguous = () => ticket.identification === "ambiguous" && !!byDocument;
+  const canVerify = () => !!invoice && open() && ((ticket.identification === "identified" && !!ticket.ixcCustomerId) || ambiguous());
   const save = (state: InvoiceSelfService) => repository.update(ticket.id, { selfService: state });
 
   async function holderTurn(found: { digits?: string; invalid?: boolean }, intent: Intent, autoReply: boolean): Promise<TriageTurn> {
@@ -333,10 +341,24 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
     if (!found.digits) {
       const last = attempts >= MAX_CPF_ATTEMPTS;
       return {
-        text: last ? "Não consegui confirmar o titular. Um atendente vai te ajudar por aqui." : INVALID_CPF_TEXT,
+        text: last ? "Não consegui confirmar o titular por aqui, mas fica tranquilo: um atendente vai te ajudar nesta conversa." : INVALID_CPF_TEXT,
         status: last ? "replied" : "waiting_customer", intent, label: last ? "Conferência do titular" : "Pedido do CPF",
         after: async () => { await save({ step: "invalid_cpf", at, attempts }); },
       };
+    }
+    if (ambiguous()) {
+      let match: { id: string; phoneMatches: boolean } | undefined;
+      try { match = await withinBudget(byDocument!(found.digits, ticket.conversationId), DIAGNOSIS_BUDGET_MS); }
+      catch {
+        await save({ step: "unavailable", at, attempts }).catch(() => undefined);
+        return { text: UNAVAILABLE_TEXT, status: "replied", intent, label: "Conferência do titular" };
+      }
+      if (!match?.phoneMatches) {
+        await save({ step: "mismatch", at, attempts }).catch(() => undefined);
+        return { text: MISMATCH_TEXT, status: "replied", intent, label: "Conferência do titular" };
+      }
+      ticket.identification = "identified"; ticket.ixcCustomerId = match.id;
+      await repository.update(ticket.id, { identification: "identified", ixcCustomerId: match.id }).catch(() => undefined);
     }
     // A conferência aconteceu, a resposta chegando ou não ao cliente: grava já.
     const state = await verifyHolder(ticket, found.digits, invoice as InvoiceOptions, attempts);
@@ -353,6 +375,9 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
     intercept: async (text, { autoReply }) => {
       if (!canVerify() || !(awaitingCpf(ticket) || INVOICE_INTENTS.has(ticket.intent ?? ""))) return undefined;
       const found = extractDocument(text);
+      // "Ok", "vou pegar", "um momento" logo depois do pedido do CPF: lembrete curto, sem ir ao classificador.
+      if (!found.digits && !found.invalid && ticket.selfService?.step === "awaiting_cpf" && CPF_PENDING_ACK.test(text.trim()))
+        return { text: CPF_REMINDER_TEXT, status: "waiting_customer", intent: (ticket.intent ?? "financial_invoice") as Intent, label: "Pedido do CPF" };
       // Número que não fecha como CPF só é "CPF errado" se a IA pediu o CPF; fora
       // disso é outro número qualquer (um telefone com DDD também tem 11 dígitos).
       if (!found.digits && !(found.invalid && awaitingCpf(ticket))) return undefined;
@@ -361,14 +386,19 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
     },
     afterClassify: async (classified, { text, autoReply }) => {
       if (!INVOICE_INTENTS.has(classified.intent) || !canVerify()) return undefined;
+      // Contestação ("não uso mais, por que estão me cobrando?") e promessa ("só tenho dia 12") não são pedido de
+      // segunda via: pedir CPF e mandar PIX ali é cobrar quem reclama. A resposta acolhe e vai para o financeiro.
+      if (servicePreferences(text, []).dispute || promisesPayment(text)) return undefined;
       const found = extractDocument(text);
       if (found.digits) return holderTurn(found, classified.intent, autoReply);
       // Sem documento na fala, a IA pede — só quando é ela quem fala. No modo
       // observação a ficha mostra ao atendente que o CPF ainda falta.
       if (!autoReply) return undefined;
       const at = iso((invoice?.now ?? Date.now)());
+      // Já pedido e ainda esperando (o cliente disse "ok"): um lembrete curto, não o pedido inteiro de novo.
+      const asked = ticket.selfService?.step === "awaiting_cpf";
       return {
-        text: ASK_CPF_TEXT, status: "waiting_customer", intent: classified.intent, label: "Pedido do CPF",
+        text: asked ? CPF_REMINDER_TEXT : ASK_CPF_TEXT, status: "waiting_customer", intent: classified.intent, label: "Pedido do CPF",
         after: async (delivered) => { if (delivered) await save({ step: "awaiting_cpf", at, attempts: 0 }); },
       };
     },
@@ -391,14 +421,14 @@ export function diagnosisReply(diagnosis: ConnectionDiagnosis, canAskCpf: boolea
   if (diagnosis.verdict === "blocked") {
     if (diagnosis.trustUnlockEligible || !diagnosis.facts.some((fact) => fact.includes("manualmente"))) {
       return canAskCpf
-        ? { text: "Verifiquei seu cadastro: sua conexão está bloqueada por pendência financeira. Posso te enviar a fatura com o PIX para regularizar — me diga o CPF do titular do contrato. Pode mandar com ou sem pontos e hífen.", askCpf: true }
-        : { text: "Verifiquei seu cadastro: sua conexão está bloqueada por pendência financeira. Um atendente te ajuda a regularizar por aqui.", askCpf: false };
+        ? { text: "Dei uma olhada no seu cadastro: a conexão está bloqueada por uma fatura em aberto. Mas a gente resolve rapidinho! Te mando a fatura com o PIX, e pagando a internet volta na hora. Me passa o CPF do titular do contrato? Pode ser com ou sem pontos.", askCpf: true }
+        : { text: "Dei uma olhada no seu cadastro: a conexão está bloqueada por uma fatura em aberto. Fica tranquilo, um atendente te ajuda a resolver por aqui.", askCpf: false };
     }
-    return { text: "Verifiquei seu cadastro: o acesso do seu contrato está suspenso. Um atendente precisa conferir com você por aqui.", askCpf: false };
+    return { text: "Dei uma olhada no seu cadastro: o acesso do seu contrato está suspenso. Um atendente vai conferir isso com você por aqui, tá bom?", askCpf: false };
   }
-  if (diagnosis.incident) return { text: `Identificamos uma instabilidade na rede da sua região (${diagnosis.incident.neighborhood}), que já está registrada com a equipe técnica. Assim que normalizar, sua internet volta sem você precisar mexer no equipamento.`, askCpf: false };
-  if (diagnosis.openServiceOrderId) return { text: `Já existe um chamado técnico aberto para você (nº ${diagnosis.openServiceOrderId}). A equipe segue com ele, não é preciso abrir outro.`, askCpf: false };
-  if (diagnosis.verdict === "online") return { text: "Verifiquei aqui: a conexão está chegando até o seu equipamento, então o problema deve estar no Wi-Fi ou no aparelho. Desligue o roteador da tomada por 30 segundos e ligue de novo; se continuar, me conte se acontece em todos os aparelhos.", askCpf: false };
+  if (diagnosis.incident) return { text: `Poxa, desculpa o transtorno! Estamos com uma instabilidade na rede da sua região (${diagnosis.incident.neighborhood}), e a equipe técnica já está cuidando disso. Assim que normalizar, sua internet volta sozinha, sem você precisar mexer em nada.`, askCpf: false };
+  if (diagnosis.openServiceOrderId) return { text: `Vi aqui que você já tem um chamado técnico aberto (nº ${diagnosis.openServiceOrderId}) 😊 A equipe já está com ele, então não precisa abrir outro.`, askCpf: false };
+  if (diagnosis.verdict === "online") return { text: "Boa notícia: a internet está chegando certinho até a sua casa, então deve ser o Wi-Fi ou o aparelho. Tira o roteador da tomada, espera 30 segundinhos e liga de novo. Se continuar, me conta: acontece em todos os aparelhos?", askCpf: false };
   return undefined;
 }
 
@@ -432,9 +462,9 @@ export interface TriageMode {
 export type ServiceOrderReply = { id: string; existing?: boolean } | { needsCpf: true } | { chooseFrom: Array<{ contractId: string; label: string }> };
 /** A pergunta do endereço, numerada como o menu: o cliente responde o número. */
 export function contractChoiceText(options: Array<{ label: string }>): string {
-  return `Você tem mais de um endereço com a BBNET. Em qual deles está o problema? Responda com o número:\n${options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`;
+  return `Vi que você tem mais de um endereço com a BBNET 😊 Em qual deles está o problema? Me responde com o número:\n${options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`;
 }
-export const SERVICE_ORDER_CPF_TEXT = "Para eu abrir a ordem de serviço no cadastro certo, me diga o CPF (ou CNPJ) do titular do contrato. Pode mandar com ou sem pontos e hífen.";
+export const SERVICE_ORDER_CPF_TEXT = "Pra eu abrir a ordem de serviço no cadastro certinho, me passa o CPF (ou CNPJ) do titular do contrato? Pode ser com ou sem pontos.";
 
 /**
  * Quando a equipe dá continuidade a um pedido registrado: no horário, ainda hoje; fora, a
@@ -447,10 +477,10 @@ export function requestFooter(protocol: string | null, queue: string | null, at:
   // Sem cadastro certo pelo telefone, a OS não tem em quem nascer: a IA pede o CPF e abre na resposta seguinte.
   if (order && "needsCpf" in order) return `${protocol ? `Seu pedido ficou registrado no protocolo ${protocol}. ` : ""}${SERVICE_ORDER_CPF_TEXT}`;
   if (order && "chooseFrom" in order) return `${protocol ? `Seu pedido ficou registrado no protocolo ${protocol}. ` : ""}${contractChoiceText(order.chooseFrom)}`;
-  if (order?.existing) return `Você já tem uma ordem de serviço aberta, nº ${order.id}${proto}: ${team} segue com ela e retorna ${when}.`;
+  if (order?.existing) return `Você já tem uma ordem de serviço aberta, a nº ${order.id}${proto} 😊 ${team[0].toUpperCase()}${team.slice(1)} segue com ela e te retorna ${when}.`;
   // Pedido da operação (24/11): o técnico liga antes de sair, para não ir à toa a uma casa vazia.
-  if (order) return `Abri a ordem de serviço nº ${order.id}${proto}. Antes de sair para o atendimento, o técnico vai entrar em contato para confirmar se tem alguém em casa.`;
-  return `${protocol ? `Seu pedido ficou registrado no protocolo ${protocol}` : "Seu pedido ficou registrado"}, e ${team} dá continuidade ${when}.`;
+  if (order) return `Prontinho, abri a ordem de serviço nº ${order.id}${proto}! 🙌 Antes de sair, o técnico vai te ligar para confirmar se tem alguém em casa.`;
+  return `Prontinho! ${protocol ? `Seu pedido ficou registrado no protocolo ${protocol}` : "Seu pedido ficou registrado"}, e ${team} dá continuidade ${when} 💚`;
 }
 
 /**
@@ -460,7 +490,7 @@ export function requestFooter(protocol: string | null, queue: string | null, at:
  */
 export function triageHooks(repository: TicketRepository, ticket: TicketRow, diagnose?: Diagnose, invoice?: InvoiceOptions, mode: TriageMode = {}): TriageHooks {
   const at = () => new Date((mode.now ?? Date.now)());
-  const invoiceHooks = invoiceSteps(repository, ticket, invoice);
+  const invoiceHooks = invoiceSteps(repository, ticket, invoice, mode.customerByDocument);
   const trustState = ticket.selfService?.purpose === "trust_unlock" ? ticket.selfService : undefined;
   const fresh = (state: InvoiceSelfService) => {
     const stamp = Date.parse(state.at);
@@ -682,7 +712,8 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       if (ticket.protocol && !ticket.protocolSentAt) { lines.push(protocolFooter(ticket.protocol)); protocolInFooter = true; }
       // A abertura fora do horário já diz quando há gente; nas respostas, a promessa "um atendente" ganha data.
       // Resposta que resolve (`handoff: false`) não precisa: ninguém foi prometido.
-      if (mode.offHours && !context?.clarifying && context?.handoff !== false) lines.push(offHoursNote(at()));
+      // Só na primeira resposta do atendimento (01/12: o aviso em toda mensagem deixava a conversa com cara de robô).
+      if (mode.offHours && !context?.clarifying && context?.handoff !== false && !ticket.protocolSentAt) lines.push(offHoursNote(at()));
       return lines.length ? lines.join("\n") : undefined;
     },
     record: async (entry) => {

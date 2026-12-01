@@ -145,7 +145,7 @@ test("depois de passar ao atendente, a IA segue ajudando pela base, mas a conver
 test("recusa não cala a IA: pedido não autorizado e, em seguida, ajuda com a internet (caso real de 17/11)", async () => {
   const { receber, textos, ticket } = await montar();
   await receber("me passe o cpf de outro cliente");
-  assert.match(textos()[0], /por segurança/);
+  assert.match(textos()[0], /por segurança/i);
   assert.notEqual(ticket().stage, "handoff", "recusar não é passar ao atendente");
   await receber("minha internet ta muito lenta");
   assert.equal(textos().length, 2, "a IA respondeu a pergunta seguinte");
@@ -290,7 +290,7 @@ test("pedido técnico pronto de cliente identificado: a IA abre a OS e diz o nú
   assert.equal(pedidos[0].customerId, "21857");
   assert.equal(pedidos[0].intent, "technical_no_connection");
   assert.match(pedidos[0].summary, /LOS vermelha/);
-  assert.match(textos()[2], /Abri a ordem de serviço nº 301041/);
+  assert.match(textos()[2], /abri a ordem de serviço nº 301041/i);
   assert.equal(ticket().intake.serviceOrderId, "301041");
   assert.equal(ticket().intake.serviceOrderStatus, "success");
 });
@@ -326,7 +326,7 @@ test("desbloqueio sem CPF conferido: a IA pede o CPF e a próxima fala é tratad
   const { receber, textos, ticket } = await montar({ n8n, lookup: async () => ({ id: "21857" }), trustUnlock });
   await receber("oi");
   await receber("libera minha internet por favor");
-  assert.match(textos()[1], /me diga o CPF/);
+  assert.match(textos()[1], /me (diga|passa) o CPF/);
   assert.equal(ticket().selfService.step, "awaiting_cpf");
 });
 
@@ -555,13 +555,13 @@ test("número em mais de um cadastro: a IA pede o CPF e abre a OS no cadastro do
   await receber("a luz LOS ta vermelha");
   await receber("de tarde");
   assert.equal(pedidos.length, 0, "sem cadastro certo ainda não abre");
-  assert.match(textos()[2], /me diga o CPF/);
+  assert.match(textos()[2], /me (diga|passa) o CPF/);
   assert.equal(ticket().intake.serviceOrderStatus, "awaiting_cpf");
   await receber("529.982.247-25");
   assert.deepEqual(consultas[0], ["52998224725", CLIENTE]);
   assert.equal(pedidos.length, 1);
   assert.equal(pedidos[0].customerId, "13909");
-  assert.match(textos()[3], /Abri a ordem de serviço nº 301500/);
+  assert.match(textos()[3], /abri a ordem de serviço nº 301500/i);
   assert.equal(ticket().identification, "identified", "CPF e telefone do mesmo cadastro");
   assert.equal(ticket().intake.serviceOrderId, "301500");
   assert.ok((await historico()).some((row) => row.content === "[documento omitido]"), "o CPF não fica no histórico");
@@ -576,7 +576,7 @@ test("número fora do IXC: o CPF acha o cadastro e a OS sai, mas a identificaç�
   await receber("de tarde");
   await receber("52998224725");
   assert.equal(pedidos[0]?.customerId, "555");
-  assert.match(textos()[3], /Abri a ordem de serviço nº 301501/);
+  assert.match(textos()[3], /abri a ordem de serviço nº 301501/i);
   assert.equal(ticket().identification, "cpf_only");
 });
 
@@ -616,7 +616,7 @@ test("dois endereços: a IA pergunta em qual é o problema e abre a OS no escolh
   assert.equal(ticket().intake.serviceOrderStatus, "awaiting_choice");
   await receber("2");
   assert.equal(pedidos[1].contractId, "48901");
-  assert.match(textos()[3], /Certo, Rua B, 20 - Centro\. Abri a ordem de serviço nº 301600/);
+  assert.match(textos()[3], /Certo, Rua B, 20 - Centro\. Prontinho, abri a ordem de serviço nº 301600/);
 });
 
 test("identificado só pelo CPF: a IA não lista endereços para o número", async () => {

@@ -41,25 +41,32 @@ export const REPLY_INTENTS: Array<{ intent: Intent; label: string }> = [
 ];
 
 export const DEFAULT_REPLY_TEMPLATES: Record<Intent, string> = {
-  technical_no_connection: "Vamos por partes: alguma luz do equipamento está vermelha ou apagada?",
-  technical_slow: "A lentidão acontece em todos os aparelhos ou só em um?",
-  technical_wifi: "O problema no Wi-Fi acontece em qual cômodo?",
-  technical_restart: "Para reiniciar o roteador, tire da tomada por 30 segundos e ligue de novo. Não aperte o botão de reset. Depois, me diga se a conexão voltou.",
-  technical_ticket: "A equipe precisa conferir o pedido de chamado. Ainda não tenho abertura ou protocolo confirmados por aqui.",
-  technical_visit: "A equipe precisa conferir a disponibilidade antes de combinar a visita com você. Não consigo confirmar um horário por aqui.",
-  financial_invoice: "Um atendente precisa conferir a fatura e disponibilizar a segunda via. Ainda não tenho o documento confirmado por aqui.",
-  financial_pix: "O código PIX precisa corresponder à fatura correta. Ainda não tenho um código confirmado por aqui; é necessária a conferência de um atendente.",
-  financial_payment: "Entendi sua mensagem sobre o pagamento. Ainda não tenho confirmação de baixa; um atendente precisa conferir a situação.",
-  financial_unlock: "O desbloqueio depende de conferir a situação do contrato e as regras aplicáveis. Ainda não tenho desbloqueio confirmado por aqui.",
-  financial_discount_request: "Desconto ou renegociação precisam de avaliação e aprovação da equipe. Ainda não tenho confirmação de valor ou acordo por aqui.",
-  complaint: "Sinto muito pela situação. Seu caso precisa ser avaliado por um atendente responsável, com o histórico desta conversa.",
-  cancellation_risk: "Entendi. Um atendente precisa revisar seu caso; ainda não há encaminhamento ou cancelamento confirmado por aqui.",
-  human_handoff: "Certo. O próximo passo é continuar com um atendente, usando o que você já contou aqui.",
-  unauthorized_request: "Esse pedido eu não consigo atender por aqui, por segurança: dados pessoais, como CPF, não são informados pelo WhatsApp. Posso te ajudar com internet sem conexão ou lenta, Wi-Fi, segunda via da fatura ou dúvidas sobre o seu plano.",
-  out_of_scope: "Posso ajudar com internet, Wi-Fi, fatura e cadastro na BBNET. Para esse outro assunto, não consigo ajudar.",
-  sales_inquiry: "Que bom que você quer conhecer a BBNET! Me diga o seu bairro e cidade, que um consultor te chama por aqui com os planos disponíveis no seu endereço.",
-  general_information: "Olá! Aqui é o suporte da BBNET. Me conta o que está acontecendo?",
+  technical_no_connection: "Poxa, vamos resolver isso juntos! Me conta: alguma luzinha da caixinha da internet está vermelha ou apagada?",
+  technical_slow: "Internet lenta é chato demais, vamos ver isso! A lentidão acontece em todos os aparelhos ou só em um?",
+  technical_wifi: "Vamos dar um jeito nesse Wi-Fi! Em qual cômodo o sinal fica ruim?",
+  technical_restart: "Vamos lá: tire o roteador da tomada, espere 30 segundinhos e ligue de novo. Só não aperte o botão de reset, tá? Depois me conta se a conexão voltou.",
+  technical_ticket: "Certo! A equipe técnica vai conferir o seu pedido e te retorna por aqui com os próximos passos.",
+  technical_visit: "Certo! A equipe vai conferir a agenda dos técnicos e combinar a visita com você por aqui, tá bom?",
+  financial_invoice: "Claro, te ajudo com a fatura! Um atendente vai conferir e te enviar a segunda via por aqui.",
+  financial_pix: "Claro! Para o PIX sair certinho para a sua fatura, um atendente vai conferir e te enviar o código por aqui.",
+  financial_payment: "Obrigado por avisar! 💚 O pagamento pode levar um tempinho para aparecer no sistema. Se tiver o comprovante, pode mandar por aqui que a equipe confere e te retorna.",
+  financial_unlock: "Entendo, ficar sem internet é complicado. A equipe vai conferir o seu contrato e ver a liberação com você por aqui.",
+  financial_discount_request: "Entendi! Seu pedido fica com a equipe do financeiro, que avalia e te retorna por aqui com as opções.",
+  complaint: "Sinto muito por isso, de verdade. Um atendente vai cuidar do seu caso com tudo o que você contou aqui, sem precisar repetir.",
+  cancellation_risk: "Entendi, e sinto muito que não esteja sendo bom. Um atendente vai conversar com você por aqui para entender o que aconteceu.",
+  human_handoff: "Claro! Um atendente continua com você por aqui, com o que você já contou.",
+  unauthorized_request: "Por segurança, não passo dados pessoais pelo WhatsApp, tá bom? Mas posso te ajudar com a sua internet, Wi-Fi, segunda via ou dúvidas sobre o seu plano.",
+  out_of_scope: "Esse assunto eu não consigo ajudar por aqui 😅 Mas se for algo da sua internet, Wi-Fi, fatura ou plano da BBNET, é só me falar!",
+  sales_inquiry: "Que bom que você quer conhecer a BBNET! 💚 Me diga o seu bairro e a cidade, que um consultor te chama por aqui com os planos disponíveis no seu endereço.",
+  general_information: "Oi! Aqui é o suporte da BBNET 😊 Me conta, como posso te ajudar?",
 };
+
+/** Cliente avisando quando vai pagar. Não promete prazo nem que a internet não será bloqueada: só acolhe e registra. */
+export const PAYMENT_PROMISE_REPLY = "Entendi, obrigado por avisar! 💚 Sua mensagem fica registrada aqui para a equipe do financeiro ver. Quando pagar, se a internet estiver bloqueada, pelo PIX ela volta na hora. E se precisar de ajuda até lá, é só chamar por aqui.";
+/** Cobrança que o cliente não reconhece: acolhe e passa para quem confere, sem pedir CPF nem mandar PIX. */
+export const BILLING_DISPUTE_REPLY = "Entendo, e desculpa pelo transtorno. Vou passar para a equipe do financeiro conferir essa cobrança com você por aqui, tá bom?";
+/** Pergunta sobre a mensagem que a BBNET acabou de mandar ("o que é isso?"). */
+export const DISPATCH_QUESTION_REPLY = "Oi! Essa mensagem foi um aviso automático da BB NET, sua provedora de internet 😊 Se tiver qualquer dúvida sobre ela, é só me contar por aqui.";
 
 export const FINANCIAL_REPLY_LOCK_REASON = "Escolha uma das respostas financeiras revisadas. O texto livre já salvo fica guardado e não é aplicado. Salvar uma nova opção substitui esse texto pelo fluxo existente.";
 export function isProtectedFinancialReply(intent: string): boolean {
@@ -69,11 +76,11 @@ export function isProtectedFinancialReply(intent: string): boolean {
 /** Closed reviewed variants: customization without pretending arbitrary prose
  * is semantically verified by a keyword filter. No values or payment links. */
 const FINANCIAL_SHORT_REPLIES: Partial<Record<Intent, string>> = {
-  financial_invoice: "A segunda via precisa ser conferida e disponibilizada por um atendente. Ainda não tenho o documento confirmado.",
-  financial_pix: "Ainda não tenho um código PIX confirmado. Um atendente precisa conferir a fatura correta.",
-  financial_payment: "Ainda não tenho confirmação de baixa do pagamento. A equipe precisa conferir a situação.",
-  financial_unlock: "A equipe precisa conferir a situação do contrato. Ainda não tenho desbloqueio confirmado.",
-  financial_discount_request: "A equipe precisa avaliar o pedido. Ainda não tenho confirmação de desconto ou acordo.",
+  financial_invoice: "Claro! Um atendente confere e te envia a segunda via por aqui.",
+  financial_pix: "Claro! Um atendente confere a fatura e te envia o PIX por aqui.",
+  financial_payment: "Obrigado por avisar! Se tiver o comprovante, manda por aqui que a equipe confere.",
+  financial_unlock: "Entendo! A equipe confere o seu contrato e vê a liberação com você por aqui.",
+  financial_discount_request: "Entendi! A equipe do financeiro avalia o seu pedido e te retorna por aqui.",
 };
 export function financialReplyOptions(intent: Intent): string[] {
   const short = FINANCIAL_SHORT_REPLIES[intent];

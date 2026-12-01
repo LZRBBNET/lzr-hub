@@ -65,7 +65,7 @@ export const TRIAGE_LIST: InteractiveList = {
 /** Como a lista aparece no histórico da tela: o atendente lê o que o cliente viu. */
 export const listAsText = (list: InteractiveList) => list.rows.map((row, index) => `${index + 1}. ${row.title}`).join("\n");
 
-export const CLARIFY_TEXT = `Olá! Aqui é o suporte da BBNET. Para te ajudar mais rápido, responda com o número do assunto:
+export const CLARIFY_TEXT = `Oi! Aqui é o suporte da BBNET 😊 Pra eu te ajudar mais rápido, me responde com o número do assunto:
 
 ${TRIAGE_MENU.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}
 
@@ -198,11 +198,11 @@ function holidayPrefix(at: Date): string {
 
 /** A abertura do atendimento fora do horário: quem é, quando há gente, e a lista. */
 export function offHoursMenuText(at: Date = new Date()): string {
-  return `Olá! Aqui é o suporte da BBNET. Nosso atendimento com pessoas funciona de segunda a sexta, das 8h às 12h e das 14h às 18h. ${holidayPrefix(at)}Ele volta ${nextOpeningText(at)}. Enquanto isso, posso resolver várias coisas por aqui: toque em "${TRIAGE_LIST.button}" e escolha o assunto, ou escreva o que precisa.`;
+  return `Oi! Aqui é o suporte da BBNET 😊 Nossa equipe atende de segunda a sexta, das 8h às 12h e das 14h às 18h. ${holidayPrefix(at)}Ela volta ${nextOpeningText(at)}, mas enquanto isso eu resolvo muita coisa por aqui: toque em "${TRIAGE_LIST.button}" e escolha o assunto, ou me escreva o que precisa.`;
 }
 
 /** Vai no fim das respostas fora do horário: a promessa "um atendente retorna" ganha data. */
-export const offHoursNote = (at: Date = new Date()) => `Nosso atendimento com pessoas volta ${nextOpeningText(at)}; se precisar, um atendente continua daqui.`;
+export const offHoursNote = (at: Date = new Date()) => `Nossa equipe volta ${nextOpeningText(at)}, e se precisar de alguém, é só continuar por aqui 💚`;
 
 /** `AAAAMMDD` no fuso de Brasília + o sequencial com 6 dígitos. */
 export function formatProtocol(seq: number, at: Date): string {

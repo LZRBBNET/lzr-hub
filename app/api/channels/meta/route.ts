@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb } from "@/db";
 import { claimTechnicalFollowup, reserveTechnicalInbound } from "@/lib/platform/technical-inbound-repository";
-import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, WELCOME_OS_FOOTER, isCourtesyAfterDispatch, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
+import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, WELCOME_OS_FOOTER, isAutomatedReply, isCourtesyAfterDispatch, isDispatchQuestion, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
 import { DbContactsRepository, rememberContactName } from "@/lib/platform/channel-contacts";
 import { DbDeliveryRepository, applyStatuses } from "@/lib/platform/delivery-status-service";
 import { DbReplyTemplatesRepository, loadOverrides } from "@/lib/platform/reply-templates-service";
@@ -301,8 +301,10 @@ export async function POST(request: Request) {
     // - às boas-vindas, até 3 dias depois, qualquer fala: pergunta ganha uma resposta com o aviso da OS, e depois a IA fica quieta.
     // Pedido de verdade depois do aniversário ou da pesquisa segue o caminho normal, com protocolo.
     const dispatch = message.kind === "text" ? await dispatchContext(channel, tickets, message.phone, message.messageId) : undefined;
-    const afterDispatch = dispatch && (dispatch.kind === "welcome" || isCourtesyAfterDispatch(message.text)) ? dispatch.kind : undefined;
-    const triage = afterDispatch ? undefined : await startTriage(tickets, {
+    const afterDispatch = dispatch && (dispatch.kind === "welcome" || isCourtesyAfterDispatch(message.text) || isDispatchQuestion(message.text)) ? dispatch.kind : undefined;
+    // Saudação automática de outra empresa logo depois de um disparo nosso: não é atendimento, não abre protocolo.
+    const automatedSender = !!dispatch && isAutomatedReply(message.text);
+    const triage = afterDispatch || automatedSender ? undefined : await startTriage(tickets, {
       offHours: offHours && botSpeaks,
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.
       agent: !!agentConfig,
@@ -356,7 +358,7 @@ export async function POST(request: Request) {
         const match = await provider.matchCustomerByPhone(phone, correlationId);
         return match.kind === "one" ? { id: match.customer.id } : match.kind === "many" ? { ambiguous: true } : undefined;
       } : undefined,
-      customerByDocument: agentConfig && provider ? (document, phone) => provider.customerByDocumentWithPhone(document, phone, correlationId) : undefined,
+      customerByDocument: provider ? (document, phone) => provider.customerByDocumentWithPhone(document, phone, correlationId) : undefined,
       // Atendimento técnico de cliente identificado ganha diagnóstico (contrato, login, massiva, OS aberta).
       diagnose: provider ? ixcDiagnose(provider, new DbIncidentsRepository(db), correlationId) : undefined,
       // Segunda via: confere o titular pelo CPF. Os dados da fatura só saem pela IA com FEATURE_AI_INVOICE.
@@ -407,7 +409,7 @@ export async function POST(request: Request) {
             ? { send: auto.send, answer: doubtBotAnswerer(doubtBotConfig, () => new DbKnowledgeRepository(db).list(200)), agent: !!agentConfig, handedOff: triage?.handedOff }
             : undefined,
           templates,
-          afterDispatch,
+          afterDispatch, automatedSender,
           afterDispatchAnswered: dispatch?.answered,
           triage: triage?.hooks,
           trustActionUnavailable: trustScope !== "eligible" ? trustScope : !provider ? "ixc_provider_missing"

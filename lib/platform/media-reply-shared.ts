@@ -9,9 +9,9 @@
  * - figurinha no meio da conversa é reação ("joinha"), não pedido: só cumprimenta quem chega agora.
  */
 
-export const AUDIO_REPLY = "Recebi seu áudio, mas aqui eu só consigo ler mensagem escrita. Pode me escrever rapidinho o que está acontecendo?";
+export const AUDIO_REPLY = "Recebi seu áudio! 😊 Só que por aqui eu consigo ler apenas mensagem escrita. Pode me escrever rapidinho o que está acontecendo?";
 export const FILE_REPLY = "Recebi seu arquivo, mas por aqui ainda não consigo abrir foto, vídeo nem documento. Me conta em poucas palavras o que está acontecendo? Se for comprovante de pagamento, me diz o dia em que pagou.";
-export const STICKER_GREETING = "Olá! Aqui é o suporte da BBNET. Me conta o que está acontecendo?";
+export const STICKER_GREETING = "Oi! Aqui é o suporte da BBNET 😊 Me conta, como posso te ajudar?";
 
 const BURST_MS = 30 * 60 * 1000;
 const CONVERSATION_MS = 6 * 3600 * 1000;
