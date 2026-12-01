@@ -69,7 +69,7 @@ export function trustUnlockDecision(facts: TrustUnlockFacts, at: Date = new Date
 /** O que a IA diz ao cliente em cada desfecho. Nada promete prazo que o IXC não informou. */
 export const TRUST_UNLOCK_TEXT = {
   done: "Prontinho! Liberei sua internet em confiança enquanto o pagamento compensa. Pode levar alguns minutos para voltar; se não voltar, desligue o equipamento da tomada por 30 segundos e ligue de novo. O pagamento continua necessário para não bloquear de novo.",
-  needsCpf: "Claro, vamos resolver! Para liberar, só preciso confirmar o titular do contrato: me passa o CPF, só os números?",
+  needsCpf: "Claro, vamos resolver! Para liberar, só preciso confirmar o titular do contrato: me passa o CPF? Pode mandar com ou sem pontos e hífen.",
   notBlocked: "Boa notícia: pelo seu cadastro, a internet não está bloqueada por atraso. Se mesmo assim estiver sem conexão, me conte o que aparece nas luzes do equipamento.",
   alreadyActive: "Sua internet já está liberada em confiança 😊 Assim que o pagamento compensar, fica tudo normal.",
   manualBlock: "Vi aqui que o bloqueio do seu contrato não é por atraso, então não consigo liberar por aqui. Mas pode ficar tranquilo: a equipe confere com você no próximo atendimento.",

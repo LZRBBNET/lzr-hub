@@ -391,7 +391,7 @@ export function diagnosisReply(diagnosis: ConnectionDiagnosis, canAskCpf: boolea
   if (diagnosis.verdict === "blocked") {
     if (diagnosis.trustUnlockEligible || !diagnosis.facts.some((fact) => fact.includes("manualmente"))) {
       return canAskCpf
-        ? { text: "Verifiquei seu cadastro: sua conexão está bloqueada por pendência financeira. Posso te enviar a fatura com o PIX para regularizar — me diga o CPF do titular do contrato, só os números.", askCpf: true }
+        ? { text: "Verifiquei seu cadastro: sua conexão está bloqueada por pendência financeira. Posso te enviar a fatura com o PIX para regularizar — me diga o CPF do titular do contrato. Pode mandar com ou sem pontos e hífen.", askCpf: true }
         : { text: "Verifiquei seu cadastro: sua conexão está bloqueada por pendência financeira. Um atendente te ajuda a regularizar por aqui.", askCpf: false };
     }
     return { text: "Verifiquei seu cadastro: o acesso do seu contrato está suspenso. Um atendente precisa conferir com você por aqui.", askCpf: false };
@@ -434,7 +434,7 @@ export type ServiceOrderReply = { id: string; existing?: boolean } | { needsCpf:
 export function contractChoiceText(options: Array<{ label: string }>): string {
   return `Você tem mais de um endereço com a BBNET. Em qual deles está o problema? Responda com o número:\n${options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`;
 }
-export const SERVICE_ORDER_CPF_TEXT = "Para eu abrir a ordem de serviço no cadastro certo, me diga o CPF (ou CNPJ) do titular do contrato, só os números.";
+export const SERVICE_ORDER_CPF_TEXT = "Para eu abrir a ordem de serviço no cadastro certo, me diga o CPF (ou CNPJ) do titular do contrato. Pode mandar com ou sem pontos e hífen.";
 
 /**
  * Quando a equipe dá continuidade a um pedido registrado: no horário, ainda hoje; fora, a

@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { getIxcRuntime } from "@/lib/integrations/ixc/runtime";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
 import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runBirthdayMessages, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
-import { TEMPLATES, TEMPLATE_LANGUAGE, canonicalPhone, parseOnlyTo, type TemplateKey } from "@/lib/platform/outbound-shared";
+import { isBillingTemplate, TEMPLATES, TEMPLATE_LANGUAGE, canonicalPhone, parseOnlyTo, type TemplateKey } from "@/lib/platform/outbound-shared";
 import { DbTicketRepository } from "@/lib/platform/triage-service";
 import { CHANNEL_NAME, D1ChannelRepository } from "@/lib/platform/n8n-channel-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
@@ -59,6 +59,11 @@ export async function POST(request: Request) {
     if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
     const key = typeof body.template === "string" && body.template in TEMPLATES ? body.template as TemplateKey : undefined;
     if (!key) return NextResponse.json({ error: `Informe template: ${Object.keys(TEMPLATES).join(", ")}` }, { status: 400 });
+    if (isBillingTemplate(key)) {
+      // Nem o teste administrativo pode contornar a pausa de cobrança.
+      if (body.dryRun === true) return NextResponse.json({ job: "test", dryRun: true, template: TEMPLATES[key].name, body: TEMPLATES[key].body });
+      return NextResponse.json({ job: "test", skipped: "cobrança suspensa no código" });
+    }
     const numbers = [...(parseOnlyTo(process.env.OUTBOUND_ONLY_TO) ?? [])];
     if (!numbers.length) return NextResponse.json({ error: "Teste só com OUTBOUND_ONLY_TO preenchida: ele nunca vai para cliente." }, { status: 409 });
     const sendConfig = metaSendConfigFromEnv();

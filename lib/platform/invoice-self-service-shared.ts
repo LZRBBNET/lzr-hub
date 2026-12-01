@@ -40,11 +40,14 @@ export interface InvoiceSelfService {
   draft?: string;
 }
 
-export const ASK_CPF_TEXT = "Claro, já te ajudo com isso! 😊 Para mandar a segunda via com segurança, só preciso confirmar quem é o titular: me passa o CPF (ou CNPJ) do titular do contrato, só os números?";
-export const INVALID_CPF_TEXT = "Acho que faltou ou sobrou algum número 😅 Confere pra mim e manda de novo, só os números?";
+export const ASK_CPF_TEXT = "Claro, já te ajudo com isso! 😊 Para mandar a segunda via com segurança, só preciso confirmar quem é o titular: me passa o CPF (ou CNPJ) do titular do contrato? Pode mandar com ou sem pontos e hífen.";
+export const INVALID_CPF_TEXT = "Esse documento não parece válido. Pode conferir e mandar de novo? Aceito com ou sem pontos e hífen.";
 export const MISMATCH_TEXT = "Esse documento não bate com o cadastro deste número de WhatsApp. Sem problema: um atendente vai te ajudar por aqui, tá bom?";
 export const UNAVAILABLE_TEXT = "Poxa, não consegui consultar seu cadastro agora, a falha é do nosso lado. Um atendente vai te enviar a segunda via por aqui, tá bom?";
 export const VERIFIED_HANDOFF_TEXT = "Prontinho, titular confirmado, obrigado! Um atendente já vai te enviar a segunda via por aqui.";
+
+// Reconhecimento e máscara usam a mesma regra para os formatos aceitos.
+const documentPattern = () => /(?<!\d)(?:\d{3}[.\s]?\d{3}[.\s]?\d{3}[.\s-]?\d{2}|\d{2}[.\s]?\d{3}[.\s]?\d{3}[/\s]?\d{4}[-\s]?\d{2})(?!\d)/g;
 
 /**
  * O documento na fala do cliente: o primeiro número com cara de CPF ou CNPJ,
@@ -54,7 +57,7 @@ export const VERIFIED_HANDOFF_TEXT = "Prontinho, titular confirmado, obrigado! U
 export function extractDocument(text: string): { digits?: string; invalid?: boolean } {
   // Sem dígito colado antes nem depois: um telefone de 13 dígitos não pode virar
   // um "CPF" de 11 por acaso — 1 em cada 100 sequências fecharia os verificadores.
-  const candidates = text.match(/(?<!\d)(?:\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}|\d{2}[.\s]?\d{3}[.\s]?\d{3}[/\s]?\d{4}[-\s]?\d{2})(?!\d)/g) ?? [];
+  const candidates = text.match(documentPattern()) ?? [];
   let sawLength = false;
   for (const candidate of candidates) {
     const digits = candidate.replace(/\D/g, "");
@@ -75,7 +78,7 @@ export const DOCUMENT_PLACEHOLDER = "[documento omitido]";
  * cara de protocolo do LZR (AAAAMMDD + 6), que tem os mesmos 14 dígitos de um CNPJ.
  */
 export function maskDocuments(text: string): string {
-  return text.replace(/(?<!\d)(?:\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}|\d{2}[.\s]?\d{3}[.\s]?\d{3}[/\s]?\d{4}[-\s]?\d{2})(?!\d)/g, (candidate) => {
+  return text.replace(documentPattern(), (candidate) => {
     const digits = candidate.replace(/\D/g, "");
     if (digits.length !== 11 && digits.length !== 14) return candidate;
     if (digits.length === 14 && /^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}$/.test(digits)) return candidate;

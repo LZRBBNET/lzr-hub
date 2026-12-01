@@ -240,3 +240,28 @@ test("máscara: só some documento válido; telefone, protocolo e número qualqu
   assert.equal(maskDocuments("meu protocolo é 20261127000009"), "meu protocolo é 20261127000009");
   assert.equal(maskDocuments("paguei R$ 99,90 dia 10"), "paguei R$ 99,90 dia 10");
 });
+
+test("segunda via: CPF com ponto no lugar do hífen confirma o titular sem expor o documento", async () => {
+  const cpfComPontos = CPF.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3.$4");
+  const { receber, enviados, leituras, ticket, channel } = montar({ sendData: true });
+  await receber("Quero o Pix");
+  const result = await receber(cpfComPontos);
+  assert.equal(result.autoReply, true);
+  assert.equal(ticket().selfService.step, "verified");
+  assert.match(enviados[1], /titular confirmado/i);
+  assert.deepEqual(leituras, { documento: 1, faturas: 1 });
+  const history = await channel.getHistory(CHANNEL_NAME, CLIENTE);
+  assert.ok(history.some(message => message.content === DOCUMENT_PLACEHOLDER));
+  assert.ok(history.every(message => !message.content.includes(cpfComPontos)));
+});
+
+test("separadores alternativos não liberam documento inválido ou de outro titular", async () => {
+  const pontuar = digits => digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3.$4");
+  assert.deepEqual(extractDocument(pontuar(CPF.slice(0, -1) + "6")), { invalid: true });
+  assert.equal(maskDocuments(pontuar(CPF)), DOCUMENT_PLACEHOLDER);
+  const { receber, enviados, leituras } = montar({ sendData: true });
+  await receber("Quero o Pix");
+  await receber(pontuar(OUTRO_CPF));
+  assert.equal(enviados[1], MISMATCH_TEXT);
+  assert.equal(leituras.faturas, 0);
+});
