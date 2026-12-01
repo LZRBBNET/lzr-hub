@@ -29,24 +29,24 @@ export interface TemplateDefinition {
 
 export const TEMPLATES = {
   billingDueSoon: {
-    name: "bbnet_fatura_vence_em_3_dias_v2", category: "UTILITY",
-    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Passando só para lembrar que sua fatura de {{2}} vence em {{3}}. Se ficar mais fácil, toque em \"Quero o PIX\" que a gente te manda o código por aqui mesmo. Se já pagou, obrigado e pode desconsiderar! 💚",
-    example: ["Maria", "R$ 99,90", "21/11"], quickReplies: ["Quero o PIX"],
+    name: "bbnet_fatura_vence_em_3_dias_v3", category: "UTILITY",
+    body: "Olá, {{1}}! Sua fatura da BB NET de {{2}} vence em {{3}}. Se já pagou, pode desconsiderar. Se tiver dúvidas sobre o pagamento, fale com nossa equipe por aqui.",
+    example: ["Maria", "R$ 99,90", "21/11"],
   },
   billingDueToday: {
-    name: "bbnet_fatura_vence_hoje_v2", category: "UTILITY",
-    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Um lembrete rapidinho: sua fatura de {{2}} vence hoje, {{3}}. Quer pagar agora pelo PIX? É só tocar em \"Quero o PIX\" que a gente te manda o código por aqui. Se já pagou, obrigado e pode desconsiderar! 💚",
-    example: ["Maria", "R$ 99,90", "18/11"], quickReplies: ["Quero o PIX"],
+    name: "bbnet_fatura_vence_hoje_v3", category: "UTILITY",
+    body: "Olá, {{1}}! Sua fatura da BB NET de {{2}} vence hoje, {{3}}. Se já pagou, pode desconsiderar. Se tiver dúvidas sobre o pagamento, fale com nossa equipe por aqui.",
+    example: ["Maria", "R$ 99,90", "18/11"],
   },
   billingOverdue: {
-    name: "bbnet_fatura_em_atraso_v2", category: "UTILITY",
-    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. Vimos que a fatura de {{2}}, que venceu em {{3}}, ainda aparece em aberto por aqui. Às vezes passa batido, acontece! Se quiser resolver agora, toque em \"Quero o PIX\" que a gente te manda o código. Se já pagou, pode desconsiderar. E se estiver com alguma dificuldade, é só responder que a gente conversa. 💚",
-    example: ["Maria", "R$ 99,90", "17/11"], quickReplies: ["Quero o PIX"],
+    name: "bbnet_fatura_em_atraso_v3", category: "UTILITY",
+    body: "Olá, {{1}}. Ainda não identificamos o pagamento da sua fatura da BB NET de {{2}}, com vencimento em {{3}}. Se já pagou, pode desconsiderar. Se precisar de ajuda com a fatura, fale com nossa equipe por aqui.",
+    example: ["Maria", "R$ 99,90", "17/11"],
   },
   billingBlockWarning: {
-    name: "bbnet_aviso_antes_do_bloqueio_v2", category: "UTILITY",
-    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. A fatura de {{2}}, que venceu em {{3}}, ainda está em aberto, e a gente não quer que você fique sem internet: pelo sistema, a conexão pode ser suspensa a partir de amanhã. Pagando pelo PIX, tudo continua normal na hora. É só tocar em \"Quero o PIX\". Se estiver passando por alguma dificuldade, responda esta mensagem que a gente procura uma solução junto com você. 💚",
-    example: ["Maria", "R$ 99,90", "12/11"], quickReplies: ["Quero o PIX"],
+    name: "bbnet_aviso_antes_do_bloqueio_v3", category: "UTILITY",
+    body: "Olá, {{1}}. Sua fatura da BB NET de {{2}}, com vencimento em {{3}}, ainda consta em aberto. Se já pagou, pode desconsiderar. Se precisar de ajuda, fale com nossa equipe por aqui.",
+    example: ["Maria", "R$ 99,90", "12/11"],
   },
   outageStart: {
     name: "lzr_aviso_instabilidade_regiao", category: "UTILITY",
@@ -84,6 +84,8 @@ export const TEMPLATES = {
 } as const satisfies Record<string, TemplateDefinition>;
 
 export type TemplateKey = keyof typeof TEMPLATES;
+export const BILLING_TEMPLATE_KEYS = ["billingDueSoon", "billingDueToday", "billingOverdue", "billingBlockWarning"] as const;
+export const isBillingTemplate = (key: TemplateKey) => BILLING_TEMPLATE_KEYS.some((item) => item === key);
 
 /**
  * Modelos aposentados (01/12: a cobrança saía "seca", e os textos foram reescritos com nome novo, que a Meta aprova de
@@ -91,6 +93,10 @@ export type TemplateKey = keyof typeof TEMPLATES;
  * mensagem saiu; e porque a resposta do cliente a um aviso antigo ainda precisa ser reconhecida como resposta a ele.
  */
 const RETIRED_TEMPLATES: Record<string, { key: TemplateKey; body: string }> = {
+  bbnet_fatura_vence_em_3_dias_v2: { key: "billingDueSoon", body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Passando só para lembrar que sua fatura de {{2}} vence em {{3}}. Se ficar mais fácil, toque em \"Quero o PIX\" que a gente te manda o código por aqui mesmo. Se já pagou, obrigado e pode desconsiderar! 💚" },
+  bbnet_fatura_vence_hoje_v2: { key: "billingDueToday", body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Um lembrete rapidinho: sua fatura de {{2}} vence hoje, {{3}}. Quer pagar agora pelo PIX? É só tocar em \"Quero o PIX\" que a gente te manda o código por aqui. Se já pagou, obrigado e pode desconsiderar! 💚" },
+  bbnet_fatura_em_atraso_v2: { key: "billingOverdue", body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. Vimos que a fatura de {{2}}, que venceu em {{3}}, ainda aparece em aberto por aqui. Às vezes passa batido, acontece! Se quiser resolver agora, toque em \"Quero o PIX\" que a gente te manda o código. Se já pagou, pode desconsiderar. E se estiver com alguma dificuldade, é só responder que a gente conversa. 💚" },
+  bbnet_aviso_antes_do_bloqueio_v2: { key: "billingBlockWarning", body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. A fatura de {{2}}, que venceu em {{3}}, ainda está em aberto, e a gente não quer que você fique sem internet: pelo sistema, a conexão pode ser suspensa a partir de amanhã. Pagando pelo PIX, tudo continua normal na hora. É só tocar em \"Quero o PIX\". Se estiver passando por alguma dificuldade, responda esta mensagem que a gente procura uma solução junto com você. 💚" },
   lzr_fatura_vence_em_3_dias: { key: "billingDueSoon", body: "Olá, {{1}}! Passando para lembrar que sua fatura da BBNET no valor de {{2}} vence em {{3}}. Se quiser pagar agora com PIX, toque em \"Quero o PIX\" que eu envio o código por aqui. Se já pagou, pode desconsiderar." },
   lzr_fatura_vence_hoje: { key: "billingDueToday", body: "Olá, {{1}}! Sua fatura da BBNET no valor de {{2}} vence hoje, {{3}}. Para pagar com PIX agora, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar." },
   lzr_fatura_em_atraso: { key: "billingOverdue", body: "Olá, {{1}}. Ainda não identificamos o pagamento da sua fatura da BBNET de {{2}}, que venceu em {{3}}. Para regularizar com PIX, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar." },

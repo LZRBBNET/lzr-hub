@@ -66,7 +66,7 @@ test("cobrança: as quatro etapas, a véspera do bloqueio primeiro, uma mensagem
     contacts: { 1: contato("1"), 2: contato("2"), 3: contato("3"), 4: contato("4") },
   });
   const report = await run();
-  assert.deepEqual(enviados.map((item) => item.name), ["bbnet_aviso_antes_do_bloqueio_v2", "bbnet_fatura_em_atraso_v2", "bbnet_fatura_vence_hoje_v2", "bbnet_fatura_vence_em_3_dias_v2"]);
+  assert.deepEqual(enviados.map((item) => item.name), ["bbnet_aviso_antes_do_bloqueio_v3", "bbnet_fatura_em_atraso_v3", "bbnet_fatura_vence_hoje_v3", "bbnet_fatura_vence_em_3_dias_v3"]);
   // A moeda sai com espaço que não quebra linha entre "R$" e o valor — igual para quem lê.
   assert.deepEqual(enviados[2].bodyParams.map((p) => p.replace(/ /g, " ")), ["Joana", "R$ 99,90", "18/11"], "duas faturas no mesmo dia: uma mensagem, a maior");
   assert.equal(report.sent, 4);
