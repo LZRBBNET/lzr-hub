@@ -150,6 +150,7 @@ async function surveyRun(db: unknown, options: Parameters<typeof runAfterService
 export async function GET(request: Request) {
   const guard = await authorize(request, "users.manage");
   if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
-  const rows = await new DbOutboundRepository(await getDb()).recent(30);
-  return NextResponse.json({ items: rows.map((row: { phone: string }) => ({ ...row, phone: row.phone.replace(/\d(?=\d{4})/g, "*") })) });
+  const repository = new DbOutboundRepository(await getDb());
+  const rows = await repository.recent(30);
+  return NextResponse.json({ summary: await repository.summary(), items: rows.map((row: { phone: string }) => ({ ...row, phone: row.phone.replace(/\d(?=\d{4})/g, "*") })) });
 }
