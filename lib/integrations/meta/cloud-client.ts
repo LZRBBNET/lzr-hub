@@ -53,6 +53,14 @@ interface GraphError { error?: { message?: string; code?: number; error_subcode?
  * depois pelo webhook: o atendente lê a mesma frase pelos dois caminhos.
  */
 export function describeMetaError(code: number | undefined, detail?: string, httpStatus?: number): { kind: Exclude<SendFailureKind, "timeout" | "unreachable">; reason: string } {
+  const known = describeKnownMetaError(code, detail, httpStatus);
+  // O texto da própria Meta vai junto: o mesmo código cobre causas diferentes (131042 = sem cartão, cartão recusado,
+  // limite de crédito, moeda…), e só o detalhe dela diz qual.
+  const original = String(detail ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  return original && !known.reason.includes(original) ? { ...known, reason: `${known.reason} Meta: ${original}` } : known;
+}
+
+function describeKnownMetaError(code: number | undefined, detail?: string, httpStatus?: number): { kind: Exclude<SendFailureKind, "timeout" | "unreachable">; reason: string } {
   if (code === 131047) return { kind: "window_closed", reason: "Passaram mais de 24 horas desde a última mensagem do cliente. A Meta só aceita texto livre dentro dessa janela." };
   if (code === 131030) return { kind: "not_allowed", reason: "A conta da Meta ainda só envia para números cadastrados como destinatários de teste." };
   if (code === 131026) return { kind: "invalid_recipient", reason: "A mensagem não pôde ser entregue: o número pode não ter WhatsApp ou estar indisponível." };
