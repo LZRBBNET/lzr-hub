@@ -431,6 +431,13 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
  * a IA conta o que leu no IXC e o que vem a seguir.
  */
 export function diagnosisReply(diagnosis: ConnectionDiagnosis, canAskCpf: boolean): { text: string; askCpf: boolean } | undefined {
+  // Contrato ainda não ativo (teste do Vinícius, 01/12: pré-contrato aguardando assinatura virou "o IXC não informou").
+  if (diagnosis.verdict === "not_active") return {
+    text: diagnosis.facts.some((fact) => /pré-contrato|aguardando assinatura/.test(fact))
+      ? "Dei uma olhada no seu cadastro: o seu contrato ainda está aguardando assinatura, por isso a internet ainda não foi liberada. Uma atendente vai finalizar isso com você por aqui, tá bom? 😊"
+      : "Dei uma olhada no seu cadastro: o seu contrato não está ativo no momento, por isso a internet não está liberada. Uma atendente vai conferir isso com você por aqui, tá bom?",
+    askCpf: false,
+  };
   if (diagnosis.verdict === "blocked") {
     if (diagnosis.trustUnlockEligible || !diagnosis.facts.some((fact) => fact.includes("manualmente"))) {
       return canAskCpf
@@ -650,7 +657,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       // técnica e pergunta só o período da visita; com a resposta, o pedido fecha e a OS sai (`n8n-channel-service`).
       if (mode.agent && diagnosis.verdict === "offline" && signalAtHome(diagnosis) === "missing")
         return { text: NO_SIGNAL_VISIT_TEXT, status: "waiting_customer", intent: classified.intent, label: "Sem sinal na casa: visita técnica" };
-      if (mode.agent && !(diagnosis.verdict === "blocked" || diagnosis.incident || diagnosis.openServiceOrderId)) return undefined;
+      if (mode.agent && !(diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.incident || diagnosis.openServiceOrderId)) return undefined;
       const canAskCpf = !!invoice && ticket.identification === "identified" && !!ticket.ixcCustomerId;
       const reply = diagnosisReply(diagnosis, canAskCpf);
       if (!reply) return undefined;

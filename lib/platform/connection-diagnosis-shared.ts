@@ -12,7 +12,7 @@
  */
 
 export interface DiagnosisInput {
-  logins: Array<{ id: string; contractId?: string; online: boolean | null; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
+  logins: Array<{ id: string; contractId?: string; online: boolean | null; neverConnected?: boolean; active?: boolean; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
   contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean }>;
   openServiceOrders: Array<{ id: string; status: string; subjectId?: string; openedAt?: string }>;
   /** Sinal óptico da ONU, em dBm. `null` = sem leitura. */
@@ -40,7 +40,8 @@ const dbmText = (value: number) => `${value.toFixed(2).replace(".", ",")} dBm`;
 
 export interface ActiveIncident { title: string; city: string; neighborhood: string; startedAt: string }
 
-export type DiagnosisVerdict = "blocked" | "offline" | "online" | "unknown";
+/** `not_active`: o contrato ainda não está ativo (pré-contrato, aguardando assinatura) — não é defeito, é ativação. */
+export type DiagnosisVerdict = "blocked" | "not_active" | "offline" | "online" | "unknown";
 
 export interface ConnectionDiagnosis {
   at: string;
@@ -63,7 +64,7 @@ export interface ConnectionDiagnosis {
  * `undefined` quando não dá para dizer, ou quando outra coisa explica (bloqueio, massiva, OS já aberta).
  */
 export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined): "missing" | "reaching" | undefined {
-  if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
+  if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
   const level = diagnosis.signal?.level;
   if (level === "critical") return "missing";
   if (diagnosis.verdict === "offline") return !diagnosis.signal || level === "none" ? "missing" : "reaching";
@@ -76,6 +77,10 @@ export const INTERNET_STATUS: Record<string, string> = {
   FA: "financeiro em atraso", AA: "aguardando assinatura",
 };
 const BLOCKED = new Set(["CM", "CA", "FA"]);
+/** Assuntos de OS técnica da BBNET (os mesmos que a IA abre: 9/14 sem internet, 116 lenta, 118 quedas, 49 roteador/ONU). */
+export const TECHNICAL_OS_SUBJECTS: ReadonlySet<string> = new Set(["9", "14", "116", "118", "49"]);
+/** `status` do contrato no IXC. */
+export const CONTRACT_STATUS: Record<string, string> = { A: "ativo", P: "pré-contrato", I: "inativo", N: "negativado", D: "desistiu" };
 /** Bloqueio por atraso: é o que o desbloqueio de confiança resolve. Bloqueio manual é decisão de alguém. */
 const DEBT_BLOCK = new Set(["CA", "FA"]);
 
@@ -85,15 +90,29 @@ const when = (value?: string) => (value ? value.replace(/^(\d{4})-(\d{2})-(\d{2}
 
 export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncident[], now = Date.now()): ConnectionDiagnosis {
   const facts: string[] = [];
-  const contract = input.contracts.find((c) => c.status === "A") ?? input.contracts[0];
-  const login = (contract && input.logins.find((l) => l.contractId === contract.id)) ?? input.logins[0];
-  const order = input.openServiceOrders[0] ?? null;
+  // Contrato: os ativos primeiro e, entre eles, o que tem a conexão fora (é o "sem internet"). Sem ativo, o pré-contrato
+  // (o cliente ainda não tem internet: aguarda assinatura ou instalação), senão o mais novo.
+  const loginsOf = (contractId: string) => input.logins.filter((l) => l.contractId === contractId && l.active !== false);
+  const down = (contractId: string) => loginsOf(contractId).some((l) => l.online !== true);
+  const activeContracts = input.contracts.filter((c) => c.status === "A");
+  const contract = activeContracts.find((c) => down(c.id)) ?? activeContracts[0]
+    ?? input.contracts.find((c) => c.status === "P") ?? input.contracts[0];
+  // Login do contrato: o que está fora primeiro, depois o que nunca conectou, depois o conectado.
+  const own = contract ? loginsOf(contract.id) : [];
+  const login = own.find((l) => l.online === false && !l.neverConnected) ?? own.find((l) => l.online === false) ?? own[0]
+    ?? (contract ? undefined : input.logins[0]);
+  const notActive = !!contract && (contract.status !== "A" || contract.internetStatus === "AA" || contract.internetStatus === "D");
+  // Só OS técnica é "o chamado do problema" (o 28206 tinha uma OS aberta de julho de outro assunto). Sem assunto
+  // informado, conta: na dúvida, não abrir outra.
+  const order = input.openServiceOrders.find((o) => !o.subjectId || TECHNICAL_OS_SUBJECTS.has(o.subjectId)) ?? null;
   const incident = login?.neighborhood ? incidents.find((i) => normalize(i.neighborhood) === normalize(login.neighborhood ?? "")) ?? null : null;
 
-  if (contract) facts.push(`Contrato ${contract.id}: internet ${statusLabel(contract.internetStatus)}${contract.trustUnlockActive ? " (em desbloqueio de confiança)" : ""}.`);
+  if (contract) facts.push(`Contrato ${contract.id}: ${CONTRACT_STATUS[contract.status] ?? `situação ${contract.status || "vazia"}`}, internet ${statusLabel(contract.internetStatus)}${contract.trustUnlockActive ? " (em desbloqueio de confiança)" : ""}.`);
   else facts.push("Nenhum contrato encontrado no IXC.");
+  if (activeContracts.length > 1) facts.push(`O cliente tem ${activeContracts.length} contratos ativos; este é o ${down(contract?.id ?? "") ? "que está com a conexão fora" : "primeiro"}.`);
   if (login) {
     if (login.online === true) facts.push(`Login conectado agora (desde ${when(login.lastConnectedAt)}).`);
+    else if (login.online === false && login.neverConnected) facts.push("Login sem nenhuma sessão registrada no IXC: o equipamento nunca conectou (ou não conecta há muito tempo).");
     else if (login.online === false) facts.push(`Login desconectado desde ${when(login.lastDisconnectedAt)}${login.disconnectReason ? ` — motivo informado pelo concentrador: ${login.disconnectReason}` : ""}.`);
     else facts.push("O IXC não informou se o login está conectado.");
   } else facts.push("Nenhum login de conexão encontrado.");
@@ -101,7 +120,7 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
   const signal: FiberSignal | null = reading ? { rxDbm: reading.rxDbm, level: signalLevel(reading.rxDbm), readAt: reading.readAt ?? null } : null;
   if (signal) {
     const at = signal.readAt ? `, lido em ${when(signal.readAt)}` : "";
-    if (signal.level === "none") facts.push(`Sinal da fibra: sem leitura${at} — a ONU pode estar desligada, sem energia ou sem fibra chegando.`);
+    if (signal.level === "none") facts.push(login?.online === true ? `Sinal da fibra: sem leitura recente no IXC${at} (a conexão está no ar).` : `Sinal da fibra: sem leitura${at} — a ONU pode estar desligada, sem energia ou sem fibra chegando.`);
     else facts.push(`Sinal da fibra na ONU: ${dbmText(signal.rxDbm as number)} (${signal.level === "good" ? "bom" : signal.level === "borderline" ? "no limite" : "fraco, crítico"})${at}.`);
   }
   if (incident) facts.push(`Massiva registrada no bairro ${incident.neighborhood} (${incident.city}): "${incident.title}", desde ${when(incident.startedAt)}.`);
@@ -111,7 +130,12 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
 
   let verdict: DiagnosisVerdict;
   let next: string;
-  if (blocked) {
+  if (notActive && !blocked) {
+    verdict = "not_active";
+    next = contract?.internetStatus === "AA" || contract?.status === "P"
+      ? "Contrato ainda não ativo (aguardando assinatura/ativação): a internet só funciona depois de assinar e ativar — a equipe finaliza com o cliente, sem OS técnica."
+      : "Contrato não está ativo: a equipe confere a situação com o cliente, sem OS técnica.";
+  } else if (blocked) {
     verdict = "blocked";
     next = trustUnlockEligible
       ? "Bloqueio por atraso: encaminhar ao financeiro — o contrato pode receber desbloqueio de confiança."
@@ -127,7 +151,7 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     verdict = "online";
     next = order ? `Conexão ativa e OS ${order.id} aberta: acompanhar a OS.`
       : signal && (signal.level === "critical" || signal.level === "borderline") ? "Conexão ativa, mas com sinal da fibra fraco: explica lentidão e quedas — precisa de técnico para corrigir a fibra."
-      : "Conexão chega até o cliente com sinal bom: o problema está no Wi-Fi ou nos aparelhos — orientar antes de abrir OS.";
+      : `Conexão chega até o cliente${signal?.level === "good" ? " com sinal bom" : ""}: o problema está no Wi-Fi ou nos aparelhos — orientar antes de abrir OS.`;
   } else {
     verdict = "unknown";
     next = "O IXC não deu dado suficiente: o atendente precisa verificar.";
@@ -136,5 +160,5 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
 }
 
 export const VERDICT_LABELS: Record<DiagnosisVerdict, string> = {
-  blocked: "Contrato bloqueado", offline: "Sem conexão", online: "Conexão ativa", unknown: "Inconclusivo",
+  blocked: "Contrato bloqueado", not_active: "Contrato não ativo", offline: "Sem conexão", online: "Conexão ativa", unknown: "Inconclusivo",
 };

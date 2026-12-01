@@ -125,3 +125,28 @@ test("cliente que some por 1 hora fecha o protocolo; atendimento com a equipe es
   await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "C", now: t0 + 2 * IDLE_CLOSE_MS });
   assert.equal(repo.tickets.find((t) => t.id === team.ticket.id).status, "open", "pedido com a equipe não fecha em 1 hora");
 });
+
+// Teste do Vinícius (01/12): o IXC devolve `online = "SS"` (login sem sessão nenhuma, 2.591 na base) e o cadastro dele
+// é pré-contrato aguardando assinatura — o diagnóstico dizia "o IXC não informou" e a IA ficava sem saber o que dizer.
+test("diagnóstico completo: contrato não ativo, login que nunca conectou, OS técnica e contrato certo", async () => {
+  const { diagnoseConnection, signalAtHome } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  const { diagnosisReply } = await import("../lib/platform/triage-service.ts");
+  const pre = diagnoseConnection({ contracts: [{ id: "61668", status: "P", internetStatus: "AA", trustUnlockActive: false }], logins: [{ id: "62100", contractId: "61668", online: false, neverConnected: true }], openServiceOrders: [] }, []);
+  assert.equal(pre.verdict, "not_active");
+  assert.equal(signalAtHome(pre), undefined, "não é caso de técnico");
+  assert.match(diagnosisReply(pre, true).text, /aguardando assinatura/);
+  assert.doesNotMatch(pre.facts.join(" "), /Nenhum contrato/);
+
+  const nunca = diagnoseConnection({ contracts: [{ id: "9", status: "A", internetStatus: "A", trustUnlockActive: false }], logins: [{ id: "1", contractId: "9", online: false, neverConnected: true }], openServiceOrders: [] }, []);
+  assert.equal(nunca.verdict, "offline");
+  assert.equal(signalAtHome(nunca), "missing", "ativo que nunca conectou: o sinal não chega, vai técnico");
+
+  const dois = diagnoseConnection({
+    contracts: [{ id: "1", status: "A", internetStatus: "A", trustUnlockActive: false }, { id: "2", status: "A", internetStatus: "A", trustUnlockActive: false }, { id: "3", status: "I", internetStatus: "D", trustUnlockActive: false }],
+    logins: [{ id: "10", contractId: "1", online: true }, { id: "20", contractId: "2", online: false, lastDisconnectedAt: "2026-12-01 10:00:00" }],
+    openServiceOrders: [{ id: "500", status: "A", subjectId: "200" }],
+  }, []);
+  assert.match(dois.facts[0], /Contrato 2/, "entre os ativos, o que está com a conexão fora");
+  assert.equal(dois.verdict, "offline");
+  assert.equal(dois.openServiceOrderId, null, "OS de outro assunto não é o chamado do problema");
+});
