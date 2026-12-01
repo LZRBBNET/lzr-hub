@@ -294,3 +294,43 @@ test("pedido técnico sem OS automática deixa o motivo na ficha", async () => {
   assert.equal(result?.status, "skipped");
   assert.match(result.detail, /mudança de endereço/);
 });
+
+test("Meta: com dois contratos a visita exige endereço, e o pin aparece exclusivamente no corpo da OS", async () => withWrite(async () => {
+  const { visitAddressCandidate } = await import("../lib/platform/visit-address-shared.ts");
+  const sent = [];
+  const contracts = ["36058", "48901"].map(id => ({ id, status: "A", internetStatus: "A", trustUnlockActive: false }));
+  const p = provider({ contracts, loginsByContract: { "36058": [{ id: "500", online: true }], "48901": [{ id: "600", online: false }] } });
+  p.reconcileServiceOrder = async (customerId, contractId, orderId) => ({
+    id: orderId, customerId, contractId, status: "A", latitude: -10.7001, longitude: -37.4001,
+  });
+  const source = { customer: {}, contract: {}, login: { id: "600", id_contrato: "48901", endereco: "Rua Teste",
+    numero: "80", latitude: "-10.7", longitude: "-37.4", cidade: "1771", bairro: "Centro", referencia: "Ao lado da escola" } };
+  p.getServiceOrderAddressSources = async () => source;
+  p.getServiceDiagnosis = async () => ({ logins: [{ id: "600", contractId: "48901", online: false }], contracts, openServiceOrders: [] });
+  const deps = { enabled: true, requireVisitAddress: true, provider: p, ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "c" };
+  const unconfirmed = await openAiServiceOrder(deps, INPUT);
+  assert.equal(unconfirmed.status, "blocked");
+  const proof = visitAddressCandidate("48901", "600", source);
+  const pin = { latitude: -10.7001, longitude: -37.4001 };
+  const qualified = { ...INPUT, contractId: "48901", verifiedNoConnection: true, visitAddressProof: { ...proof, pin, reference: "Perto da igreja" } };
+  assert.equal((await openAiServiceOrder(deps, { ...qualified, visitAddressProof: { ...proof, addressKey: "old" } })).status, "blocked");
+  assert.equal((await openAiServiceOrder(deps, { ...qualified, visitAddressProof: { ...proof, pin: { latitude: -12, longitude: -37 } } })).status, "blocked");
+  assert.equal(sent.length, 0);
+  const result = await openAiServiceOrder(deps, qualified);
+  assert.equal(result.status, "success");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].contractId, "48901");
+  assert.equal(sent[0].loginId, "600");
+  assert.equal(sent[0].address.latitude, String(pin.latitude));
+  assert.equal(sent[0].address.longitude, String(pin.longitude));
+  assert.equal(sent[0].address.reference, "Perto da igreja | Cadastro: Ao lado da escola");
+  assert.equal(source.login.referencia, "Ao lado da escola");
+  assert.doesNotMatch(sent[0].message, /10.7001|37.4001/);
+  p.reconcileServiceOrder = async (customerId, contractId, orderId) => ({
+    id: orderId, customerId, contractId, status: "A", latitude: -10.7, longitude: -37.4,
+  });
+  const notSaved = await openAiServiceOrder({ ...deps, ledger: new MemoryIxcWriteOperationsRepository() }, qualified);
+  assert.equal(notSaved.status, "unknown", "IXC criar a OS não prova que manteve o pin");
+  assert.match(notSaved.detail, /não reabrir/);
+  assert.equal(source.login.latitude, "-10.7", "o cadastro nunca foi modificado");
+}));

@@ -1,3 +1,5 @@
+import type { VisitAddressProof } from "./visit-address-shared.ts";
+
 /**
  * Diagnóstico de "sem internet / lenta": o que os bots de provedor fazem antes
  * de abrir chamado (SimplesDesk, Talqui, ConectaAI) — contrato bloqueado? login
@@ -14,7 +16,7 @@
 export interface DiagnosisInput {
   logins: Array<{ id: string; contractId?: string; online: boolean | null; neverConnected?: boolean; active?: boolean; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
   contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean }>;
-  openServiceOrders: Array<{ id: string; status: string; subjectId?: string; openedAt?: string }>;
+  openServiceOrders: Array<{ id: string; status: string; subjectId?: string; contractId?: string; openedAt?: string }>;
   /** Sinal óptico da ONU, em dBm. `null` = sem leitura. */
   fiber?: Array<{ loginId: string; rxDbm: number | null; txDbm: number | null; readAt?: string; explicitNoSignal?: boolean }>;
 }
@@ -59,6 +61,12 @@ export interface ConnectionDiagnosis {
   visitEvidence?: { contractId: string; signal: "missing" | "critical" | "reaching" };
   visitTroubleshooting?: boolean;
   visitContractId?: string;
+  visitActiveContracts?: number;
+  visitAddressPromptAt?: string;
+  visitAddressAttempts?: number;
+  visitAddressProof?: Omit<VisitAddressProof, "pin">;
+  visitPinWasProvided?: boolean;
+  visitAwaitingFinalPin?: boolean;
 }
 
 /**
@@ -175,7 +183,7 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     : undefined;
   const visitEvidence = addressed && contract?.internetStatus === "A" && observed
     ? { contractId: contract.id, signal: observed } as const : undefined;
-  return { at: new Date(now).toISOString(), verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
+  return { at: new Date(now).toISOString(), visitActiveContracts: active.length, verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
 }
 
 export const VERDICT_LABELS: Record<DiagnosisVerdict, string> = {

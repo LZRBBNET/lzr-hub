@@ -1,3 +1,4 @@
+import { visitPin, type VisitPin } from "../../platform/visit-address-shared.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
@@ -134,6 +135,7 @@ export interface MetaInbound {
   text: string;
   /** Legenda de foto, vídeo ou documento — mostrada ao atendente, nunca tratada como fala. */
   caption?: string;
+  visitPin?: VisitPin;
   /** Identificador da mídia na Meta (áudio, imagem…): é por ele que o arquivo se baixa. */
   mediaId?: string;
   profileName?: string;
@@ -199,13 +201,14 @@ export function parseMetaMessages(payload: unknown, options?: { reportCanonicalS
       const name = bag(contact?.profile).name;
       const text = textFrom(message);
       const kind: InboundKind = text ? "text" : MEDIA_KINDS[type] ?? "other";
+      const pin = kind === "location" ? visitPin(bag(message.location).latitude, bag(message.location).longitude) : undefined;
       const caption = kind === "text" ? undefined : String(bag(message[type]).caption ?? "").trim() || undefined;
       const seconds = Number(message.timestamp);
       const quoted = bag(message.context).id;
       const hasQuote = Object.prototype.hasOwnProperty.call(message, "context");
       const mediaId = kind === "text" ? undefined : String(bag(message[type]).id ?? "").trim() || undefined;
       result.push({
-        phone, messageId, kind, text, caption, mediaId,
+        phone, messageId, kind, text, caption, mediaId, ...(pin ? { visitPin: pin } : {}),
         ...(options?.reportCanonicalSender ? { canonicalSender: typeof message.from === "string" && message.from === phone && /^[1-9]\d{9,14}$/.test(phone) } : {}),
         ...(options?.reportReplyContext && hasQuote ? { replyToMessageId: typeof quoted === "string" && /^wamid\.[A-Za-z0-9_=+\/-]{1,240}$/.test(quoted) ? quoted : null } : {}),
         profileName: typeof name === "string" && name.trim() ? name.trim() : undefined,
