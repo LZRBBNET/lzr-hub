@@ -1,3 +1,4 @@
+import { BILLING_DISPUTE_SOURCE } from "./billing-dispute.ts";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import { supportTickets } from "../../db/schema.ts";
@@ -564,6 +565,17 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     return turn(`Cadastro confirmado, obrigado! ${requestFooter(ticket.protocol, queueForIntent(intent), at(), order)}`);
   };
   return {
+    billingDisputePending: () => ticket.intentSource === BILLING_DISPUTE_SOURCE && ticket.stage === "handoff",
+    recordBillingDispute: async () => {
+      const review: TicketPatch = { intent: "complaint", intentSource: BILLING_DISPUTE_SOURCE, intentConfidence: 100,
+        queue: "financeiro", stage: "handoff", selfService: null };
+      await repository.update(ticket.id, review);
+      const saved = await repository.findOpen(ticket.channel, ticket.conversationId);
+      if (saved?.id !== ticket.id || saved.queue !== "financeiro" || saved.stage !== "handoff" ||
+        saved.intentSource !== BILLING_DISPUTE_SOURCE || saved.selfService !== null) return false;
+      Object.assign(ticket, review);
+      return true;
+    },
     intercept: async (text, context) => {
       if (ticket.selfService?.purpose === "service_order") return serviceOrderCpf(text);
       if (!trustState) return invoiceHooks.intercept?.(text, context);

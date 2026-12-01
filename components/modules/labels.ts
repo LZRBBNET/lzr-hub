@@ -8,7 +8,7 @@ const INTENT_LABELS: Record<string,string> = {
   human_handoff:"Pedido de atendente", unauthorized_request:"Pedido não autorizado", out_of_scope:"Fora de escopo", sales_inquiry:"Planos e contratação", general_information:"Informação geral",
 };
 export const intentLabel = (key:string) => INTENT_LABELS[key] ?? key;
-export const handoffLabel = (key:string) => key === "não informado" ? "Não informado" : reasonLabel(key);
+export const handoffLabel = (key:string) => key === "billing_dispute" ? "Contestação de cobrança" : key === "não informado" ? "Não informado" : reasonLabel(key);
 
 /**
  * Telefone do WhatsApp em formato legível, sem esconder dígito de quem atende.
