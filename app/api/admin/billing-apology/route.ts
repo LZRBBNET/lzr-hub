@@ -53,7 +53,7 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   const guard = await authorize(request, "users.manage");
   if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
-  const body = await request.json().catch(() => null) as { action?: string; dryRun?: boolean } | null;
+  const body = await request.json().catch(() => null) as { action?: string; dryRun?: boolean; limit?: number } | null;
   const db = await getDb();
   const repository = new DbBillingApologyRepository(db);
   const correlationId = randomUUID();
@@ -70,7 +70,9 @@ export async function POST(request: Request) {
   const channel = new D1ChannelRepository(db);
   const pending = await repository.pending();
   const now = Date.now();
-  const report = { pending: pending.length, inWindow: 0, sent: 0, withCard: 0, failed: 0, dryRun: body.dryRun === true };
+  // Lotes: cada aviso gasta duas consultas ao IXC (cidade e fatura), e a cota é de 30 por minuto para o processo inteiro.
+  const limit = Math.min(Math.max(Number(body.limit) || 10, 1), 50);
+  const report = { pending: pending.length, inWindow: 0, sent: 0, withCard: 0, failed: 0, dryRun: body.dryRun === true, limit };
   for (const row of pending) {
     // Só dentro da janela de 24 horas (texto livre). O número da conversa pode estar sem o nono dígito.
     const digits = row.phone;
@@ -85,7 +87,8 @@ export async function POST(request: Request) {
     // primeira saiu às 12h de Brasília. E dentro da janela de 24 horas, com folga de 10 minutos.
     if (!conversation || last < Date.parse(COBRANCA_PRIMEIRA) || now - last > DAY - 10 * 60_000) continue;
     report.inWindow++;
-    if (report.dryRun) continue;
+    if (report.dryRun) continue;
+    if (report.sent + report.failed >= limit) continue;
     const result = await notifyRedirect({
       repository, provider: getIxcRuntime().provider, correlationId,
       sendText: (to, text) => sendTextMessage(sendConfig, { to, text }),
