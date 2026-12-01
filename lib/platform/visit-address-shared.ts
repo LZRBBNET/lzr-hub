@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { sanitizeHandoffText } from "../agent/handoff.ts";
 import { addressPartsFrom, addressSourceOf } from "./os-dispatch-shared.ts";
 
 export type VisitPin = { latitude: number; longitude: number };
-export type VisitAddressProof = { contractId: string; loginId: string; addressKey: string; pin?: VisitPin };
+export type VisitAddressProof = { contractId: string; loginId: string; addressKey: string; pin?: VisitPin; reference?: string };
 type Sources = { customer: Record<string, unknown>; contract: Record<string, unknown>; login?: Record<string, unknown> };
 export type VisitAddressCandidate = VisitAddressProof & { street: string; number: string; registeredPin?: VisitPin };
 
@@ -39,11 +40,29 @@ export function distanceMeters(a: VisitPin, b: VisitPin): number {
   return 12_742_000 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+export function safeVisitReference(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const sanitized = sanitizeHandoffText(value.replace(/(?:https?:\/\/|www\.)\S+/gi, " ")
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " "))
+    .replace(/\[(?:EMAIL|DOCUMENTO|TELEFONE) REDACTED\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 140).trim();
+  return /\p{L}/u.test(sanitized) && !/^(?:sem (?:ponto de )?refer[eê]ncia|n[aã]o (?:tenho|sei))[\s.!]*$/i.test(sanitized)
+    ? sanitized : undefined;
+}
+
+function splitReference(text: string): { address: string; reference?: string } {
+  const explicit = /(?:^|[\s,;])(?:ponto de\s+)?refer[eê]ncia\s*[:=–-]\s*/i.exec(text);
+  if (explicit) return { address: text.slice(0, explicit.index), reference: safeVisitReference(text.slice(explicit.index + explicit[0].length)) };
+  const aside = /[,;\n]\s*(?=(?:perto |ao lado |em frente |atr[aá]s |vizinho |vizinha |esquina ))/i.exec(text);
+  return aside ? { address: text.slice(0, aside.index), reference: safeVisitReference(text.slice(aside.index + aside[0].length)) }
+    : { address: text };
+}
+
 export function confirmVisitAddress(candidates: VisitAddressCandidate[], text: string, pin?: VisitPin): VisitAddressProof | undefined {
   // Um cadastro sem coordenada pode ser justamente o endereço do pin. Não chutar.
   if (pin && (candidates.some(candidate => !candidate.registeredPin) ||
       candidates.filter(candidate => candidate.registeredPin && distanceMeters(pin, candidate.registeredPin) < 80).length !== 1)) return undefined;
-  const answer = clean(text).replace(/\b(?:numero|n)\s+(?=\d)/g, "");
+  const { address, reference } = splitReference(text);
+  const answer = clean(address).replace(/\b(?:numero|n)\s+(?=\d)/g, "");
   const matches = candidates.filter(candidate => {
     if (pin) return !!candidate.registeredPin && distanceMeters(pin, candidate.registeredPin) <= 40;
     const target = clean(candidate.street + " " + candidate.number);
@@ -51,5 +70,5 @@ export function confirmVisitAddress(candidates: VisitAddressCandidate[], text: s
   });
   if (matches.length !== 1) return undefined;
   const { contractId, loginId, addressKey } = matches[0];
-  return { contractId, loginId, addressKey, ...(pin ? { pin } : {}) };
+  return { contractId, loginId, addressKey, ...(pin ? { pin } : {}), ...(reference ? { reference } : {}) };
 }

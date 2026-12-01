@@ -1,4 +1,4 @@
-import { distanceMeters, visitAddressCandidate, visitPin, type VisitAddressProof } from "./visit-address-shared.ts";
+import { distanceMeters, safeVisitReference, visitAddressCandidate, visitPin, type VisitAddressProof } from "./visit-address-shared.ts";
 import { sanitizeHandoffText } from "../agent/handoff.ts";
 import type { ServiceOrderInput } from "../integrations/ixc/write-client.ts";
 import type { IxcServiceDiagnosisData } from "../integrations/ixc/types.ts";
@@ -232,7 +232,11 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       const which = addressSourceOf(sources.login?.endereco_padrao_cliente as string | undefined);
       const source = which === "customer" ? sources.customer : which === "contract" ? sources.contract : (sources.login ?? sources.customer);
       const parts = addressPartsFrom(source, sources.login, await deps.provider.getCityAndState(String(source.cidade ?? ""), corr));
-      if (parts.street) address = { text: renderAddress(config.addressFormat, parts), neighborhood: parts.neighborhood, cityId: parts.cityId, complement: parts.complement, reference: parts.reference, latitude: proof?.pin ? String(proof.pin.latitude) : parts.latitude, longitude: proof?.pin ? String(proof.pin.longitude) : parts.longitude };
+      // Observação desta visita; o cadastro original nunca é atualizado.
+      const visitReference = safeVisitReference(proof?.reference);
+      const reference = visitReference && parts.reference && visitReference.toLowerCase() !== parts.reference.trim().toLowerCase()
+        ? visitReference + " | Cadastro: " + parts.reference : visitReference ?? parts.reference;
+      if (parts.street) address = { text: renderAddress(config.addressFormat, parts), neighborhood: parts.neighborhood, cityId: parts.cityId, complement: parts.complement, reference, latitude: proof?.pin ? String(proof.pin.latitude) : parts.latitude, longitude: proof?.pin ? String(proof.pin.longitude) : parts.longitude };
     } catch { address = undefined; }
 
     if (input.verifiedNoConnection && !address?.text)

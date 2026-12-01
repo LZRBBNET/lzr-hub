@@ -45,3 +45,16 @@ test("coordenadas nativas da Meta ficam separadas do texto; entradas inválidas 
     assert.equal(parseMetaMessages(payload(invalid))[0].visitPin, undefined);
   }
 });
+
+test("referência é opcional e nunca resolve número ou rua ambíguos", () => {
+  const a = candidate("1", "12", -10.7, -37.4);
+  const b = candidate("2", "120", -10.71, -37.4);
+  assert.equal(confirmVisitAddress([a,b], "Rua São João, 120")?.reference, undefined);
+  assert.equal(confirmVisitAddress([a,b], "Rua São João, 120, perto da igreja")?.reference, "perto da igreja");
+  assert.equal(confirmVisitAddress([a,b], "Rua São João, 12\nReferência: Em frente à escola")?.reference, "Em frente à escola");
+  assert.equal(confirmVisitAddress([a,b], "Rua São João, 12, referência: não sei")?.reference, undefined);
+  assert.equal(confirmVisitAddress([a,b], "Rua São João, 12, referência: perto da praça. Telefone (79) 98888-7777; link https://exemplo.test")?.reference.includes("98888"), false);
+  assert.doesNotMatch(confirmVisitAddress([a,b], "Rua São João, 12; referência: Escola https://exemplo.test")?.reference, /https|exemplo/);
+  assert.equal(confirmVisitAddress([a,b], "120, perto do mercado"), undefined);
+  assert.equal(confirmVisitAddress([a,candidate("3","12")], "Rua São João, 12, perto do mercado"), undefined);
+});

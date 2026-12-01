@@ -688,8 +688,8 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       return turn(text, true);
     };
     if (!proof && mode.visitAddress && (fresh?.visitActiveContracts ?? 0) > 1 && fresh) {
-      const prompt = fresh.visitActiveContracts === 2 ? "Vi que você tem dois contratos com a BB NET." : "Vi que você tem mais de um contrato com a BB NET.";
-      return { ...turn(prompt + " Pode me mandar o endereço com o número da casa ou compartilhar a localização de onde a internet não está funcionando?", false, "waiting_customer"),
+      const prompt = fresh.visitActiveContracts === 2 ? "Vi aqui que você tem dois endereços com a BB NET." : "Vi aqui que você tem mais de um endereço com a BB NET.";
+      return { ...turn(prompt + " Pra eu confirmar qual deles está sem internet, pode me passar o nome da rua e o número da casa? Se tiver um ponto de referência, como uma igreja, escola ou mercadinho por perto, ajuda bastante o técnico a encontrar o local. 💚", false, "waiting_customer"),
         clarifying: true,
         after: async (sent) => { if (sent) await repository.update(ticket.id, { intent, diagnosis: { ...fresh, visitAddressPromptAt: at().toISOString(), visitAddressAttempts: 0 } }); } };
     }
@@ -706,7 +706,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     if (!fresh || fresh.incident || !evidence || fresh.verdict === "blocked" || (proof && proof.contractId !== evidence.contractId) || (unresolved && ticket.diagnosis?.visitEvidence?.contractId !== evidence.contractId))
       return handoff("Não consegui confirmar o sinal do endereço no IXC. A equipe de suporte vai conferir antes de marcar uma visita.");
     if (evidence.signal === "reaching" && !unresolved) {
-      const address = proof ? { contractId: proof.contractId, loginId: proof.loginId, addressKey: proof.addressKey } : undefined;
+      const address = proof ? { contractId: proof.contractId, loginId: proof.loginId, addressKey: proof.addressKey, ...(proof.reference ? { reference: proof.reference } : {}) } : undefined;
       const pending = { ...fresh, visitTroubleshooting: true, ...(address ? { visitAddressProof: address, visitPinWasProvided: !!proof?.pin, visitAddressPromptAt: ticket.diagnosis?.visitAddressPromptAt } : {}) };
       return { ...turn("O IXC indica que o sinal está chegando. Acontece em todos os aparelhos? Se ainda não reiniciou o roteador, tire da tomada por 30 segundos, ligue novamente e me diga se voltou.", false, "waiting_customer"),
         after: async (delivered) => { if (delivered) await repository.update(ticket.id, { diagnosis: pending, intent }); } };
@@ -799,7 +799,11 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
           ? await withinBudget(mode.visitAddress(ticket.ixcCustomerId, text, mode.visitPin), DIAGNOSIS_BUDGET_MS).catch(() => undefined) : undefined;
         const matchesPrevious = !previous.visitAwaitingFinalPin || (proof?.contractId === previous.visitAddressProof?.contractId &&
           proof?.addressKey === previous.visitAddressProof?.addressKey);
-        if (proof && matchesPrevious) return { ...await noConnection(!!previous.visitAwaitingFinalPin, text, proof), storedCustomerText: "[endereço de visita confirmado]" };
+        if (proof && matchesPrevious) {
+          const reference = proof.reference ?? (previous.visitAwaitingFinalPin ? previous.visitAddressProof?.reference : undefined);
+          return { ...await noConnection(!!previous.visitAwaitingFinalPin, text, { ...proof, ...(reference ? { reference } : {}) }),
+            storedCustomerText: "[endereço de visita confirmado]" };
+        }
         const attempts = (previous.visitAddressAttempts ?? 0) + 1;
         if (attempts >= 2 || !(elapsed >= 0 && elapsed < 15 * 60_000)) {
           await repository.update(ticket.id, { stage: "handoff", intent, queue: queueForIntent(intent), diagnosis: { ...previous, visitAddressPromptAt: undefined } });

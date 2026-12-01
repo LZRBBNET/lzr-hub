@@ -872,7 +872,7 @@ test("mais de um contrato: consulta IXC, confirma o endereço, consulta o login 
   });
   await receber("estou sem internet");
   assert.deepEqual(steps, ["ixc todos"]);
-  assert.match(textos()[0], /dois contratos.*endereço.*número.*localização/);
+  assert.match(textos()[0], /dois endereços.*rua.*número.*ponto de referência/);
   assert.doesNotMatch(textos()[0], /vou mandar|abri a/i);
   await receber("[localização da visita]", { visitPin: { latitude: -10.64, longitude: -37.5 } });
   assert.deepEqual(steps, ["ixc todos", "confirmar endereço", "ixc 9", "abrir OS"]);
