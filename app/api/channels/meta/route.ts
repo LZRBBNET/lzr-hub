@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb } from "@/db";
 import { claimTechnicalFollowup, reserveTechnicalInbound } from "@/lib/platform/technical-inbound-repository";
-import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, isCourtesyAfterDispatch, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
+import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, WELCOME_OS_FOOTER, isCourtesyAfterDispatch, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
 import { DbContactsRepository, rememberContactName } from "@/lib/platform/channel-contacts";
 import { DbDeliveryRepository, applyStatuses } from "@/lib/platform/delivery-status-service";
 import { DbReplyTemplatesRepository, loadOverrides } from "@/lib/platform/reply-templates-service";
@@ -296,13 +296,12 @@ export async function POST(request: Request) {
     const trustScope = trustScopeStage({kind:message.kind,transcribed:!!storedText,senderVerified:message.canonicalSender===true,
       receiver:message.phoneNumberId,expectedReceiver:sendConfig?.phoneNumberId,id:message.messageId,sentAt:message.sentAt},Date.now());
     const officialTrustMessage = trustScope === "eligible";
-    // "Obrigado!" às boas-vindas (ou ao aniversário, à pesquisa) não é atendimento: sem atendimento aberto e com a nossa
-    // mensagem disparada como última fala, a resposta de cortesia não abre atendimento nem protocolo (Vinícius, 01/12/2026).
-    // Qualquer pedido de verdade segue o caminho normal, com protocolo.
-    const afterDispatch = message.kind === "text" && isCourtesyAfterDispatch(message.text) && !(await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => true))
-      ? dispatchedTemplateOf((await channel.getHistory(CHANNEL_NAME, message.phone).catch(() => []))
-        .filter((row) => row.role !== "suggestion" && row.externalMessageId !== message.messageId).at(-1)?.content ?? "")
-      : undefined;
+    // Resposta a uma mensagem que a BBNET disparou (Vinícius, 01/12/2026) não abre atendimento nem protocolo:
+    // - "obrigado" ao aniversário, à pesquisa ou às boas-vindas ganha cortesia;
+    // - às boas-vindas, até 3 dias depois, qualquer fala: pergunta ganha uma resposta com o aviso da OS, e depois a IA fica quieta.
+    // Pedido de verdade depois do aniversário ou da pesquisa segue o caminho normal, com protocolo.
+    const dispatch = message.kind === "text" ? await dispatchContext(channel, tickets, message.phone, message.messageId) : undefined;
+    const afterDispatch = dispatch && (dispatch.kind === "welcome" || isCourtesyAfterDispatch(message.text)) ? dispatch.kind : undefined;
     const triage = afterDispatch ? undefined : await startTriage(tickets, {
       offHours: offHours && botSpeaks,
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.
@@ -409,6 +408,7 @@ export async function POST(request: Request) {
             : undefined,
           templates,
           afterDispatch,
+          afterDispatchAnswered: dispatch?.answered,
           triage: triage?.hooks,
           trustActionUnavailable: trustScope !== "eligible" ? trustScope : !provider ? "ixc_provider_missing"
             : !triage ? "triage_missing" : triage.handedOff ? "ticket_handoff" : undefined,
@@ -445,4 +445,27 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({ results, statuses: updated });
+}
+
+const WELCOME_WINDOW_MS = 3 * 24 * 3_600_000;
+
+/**
+ * A conversa está respondendo a uma mensagem que a BBNET disparou? Só sem atendimento aberto e sem humano depois do
+ * disparo. Boas-vindas valem por 3 dias (o cliente novo pergunta da instalação); os outros, só como última fala.
+ */
+async function dispatchContext(channel: D1ChannelRepository, tickets: DbTicketRepository, phone: string, messageId: string) {
+  if (await tickets.findOpen(CHANNEL_NAME, phone).catch(() => true)) return undefined;
+  const rows = (await channel.getHistory(CHANNEL_NAME, phone).catch(() => []))
+    .filter((row) => row.role !== "suggestion" && row.externalMessageId !== messageId);
+  const index = rows.findLastIndex((row) => row.role === "agent" && !!dispatchedTemplateOf(row.content));
+  if (index < 0) return undefined;
+  const kind = dispatchedTemplateOf(rows[index].content)!;
+  const after = rows.slice(index + 1);
+  if (after.some((row) => row.role === "agent" && row.sentBy !== "ia" && row.sentBy !== "ia-agente")) return undefined;
+  if (kind === "welcome") {
+    const sentAt = Date.parse(rows[index].createdAt ?? "");
+    if (!Number.isFinite(sentAt) || Date.now() - sentAt > WELCOME_WINDOW_MS) return undefined;
+    return { kind, answered: after.some((row) => row.role === "agent" && row.content.includes(WELCOME_OS_FOOTER)) };
+  }
+  return after.length ? undefined : { kind, answered: false };
 }

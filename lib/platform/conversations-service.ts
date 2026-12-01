@@ -176,6 +176,9 @@ export class DbConversationsRepository implements ConversationsRepository {
     }).from(channelMessages)
       .where(and(...filters))
       .groupBy(channelMessages.channel, channelMessages.externalConversationId)
+      // Conversa só com aviso automático (cobrança, rede — centenas por dia) não entra na lista: aparece quando o cliente
+      // responde ou alguém escreve, já com o aviso no histórico.
+      .having(sql`count(*) filter (where ${channelMessages.correlationId} is null or ${channelMessages.correlationId} not like 'aviso:%') > 0`)
       .orderBy(desc(sql`max(${channelMessages.createdAt})`))
       .limit(limit);
     if (grouped.length === 0) return [];
