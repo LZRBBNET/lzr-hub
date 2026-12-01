@@ -85,6 +85,16 @@ export const TEMPLATES = {
 
 export type TemplateKey = keyof typeof TEMPLATES;
 
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TEMPLATE_PATTERNS = (Object.keys(TEMPLATES) as TemplateKey[]).map((key) => ({
+  key, pattern: new RegExp(`^${TEMPLATES[key].body.split(/\{\{\d+\}\}/).map(escapeRegex).join(".+?")}$`, "s"),
+}));
+
+/** Qual modelo gerou este texto gravado na conversa (boas-vindas, aniversário, pesquisa), ou `undefined`. */
+export function dispatchedTemplateOf(text: string): TemplateKey | undefined {
+  return TEMPLATE_PATTERNS.find(({ pattern }) => pattern.test(text.trim()))?.key;
+}
+
 /** O corpo do cadastro na Meta (`POST /{waba}/message_templates`). */
 export function templatePayload(definition: TemplateDefinition) {
   return {

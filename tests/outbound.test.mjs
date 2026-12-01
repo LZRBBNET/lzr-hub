@@ -266,3 +266,11 @@ test("boas-vindas entram na conversa pelo número que a Meta devolve (wa_id), on
   assert.equal(gravadas[0].messageId, "wamid.W");
   assert.match(gravadas[0].text, /^Olá, David!/);
 });
+
+test("reconhece na conversa a mensagem que a BBNET disparou, pelo texto do modelo", async () => {
+  const { dispatchedTemplateOf } = await import("../lib/platform/outbound-shared.ts");
+  assert.equal(dispatchedTemplateOf(renderTemplate(TEMPLATES.welcome.body, ["Ana"])), "welcome");
+  assert.equal(dispatchedTemplateOf(renderTemplate(TEMPLATES.birthday.body, ["José"])), "birthday");
+  assert.equal(dispatchedTemplateOf(renderTemplate(TEMPLATES.afterService.body, ["Ana", "20261201000001"])), "afterService");
+  assert.equal(dispatchedTemplateOf("Por nada! Se precisar de mais alguma coisa, é só chamar por aqui."), undefined);
+});

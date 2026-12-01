@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb } from "@/db";
 import { claimTechnicalFollowup, reserveTechnicalInbound } from "@/lib/platform/technical-inbound-repository";
-import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
+import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, isCourtesyAfterDispatch, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
 import { DbContactsRepository, rememberContactName } from "@/lib/platform/channel-contacts";
 import { DbDeliveryRepository, applyStatuses } from "@/lib/platform/delivery-status-service";
 import { DbReplyTemplatesRepository, loadOverrides } from "@/lib/platform/reply-templates-service";
@@ -19,7 +19,7 @@ import { downloadMetaMedia } from "@/lib/integrations/meta/media";
 import { AUDIO_REPLY, STICKER_GREETING, mediaReply } from "@/lib/platform/media-reply-shared";
 import { transcribeAudio, transcriptionConfigFromEnv } from "@/lib/integrations/openai/transcription";
 import { DbOutboundRepository } from "@/lib/platform/outbound-service";
-import { OPT_IN_REPLY, OPT_OUT_REPLY, canonicalPhone, isOptIn, isOptOut } from "@/lib/platform/outbound-shared";
+import { OPT_IN_REPLY, OPT_OUT_REPLY, canonicalPhone, dispatchedTemplateOf, isOptIn, isOptOut } from "@/lib/platform/outbound-shared";
 import { fetchPixCode } from "@/lib/integrations/ixc/write-client";
 import { DbTicketRepository, ixcDiagnose, ixcInvoiceLookup, startTriage, type TicketRow } from "@/lib/platform/triage-service";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
@@ -296,7 +296,14 @@ export async function POST(request: Request) {
     const trustScope = trustScopeStage({kind:message.kind,transcribed:!!storedText,senderVerified:message.canonicalSender===true,
       receiver:message.phoneNumberId,expectedReceiver:sendConfig?.phoneNumberId,id:message.messageId,sentAt:message.sentAt},Date.now());
     const officialTrustMessage = trustScope === "eligible";
-    const triage = await startTriage(tickets, {
+    // "Obrigado!" às boas-vindas (ou ao aniversário, à pesquisa) não é atendimento: sem atendimento aberto e com a nossa
+    // mensagem disparada como última fala, a resposta de cortesia não abre atendimento nem protocolo (Vinícius, 01/12/2026).
+    // Qualquer pedido de verdade segue o caminho normal, com protocolo.
+    const afterDispatch = message.kind === "text" && isCourtesyAfterDispatch(message.text) && !(await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => true))
+      ? dispatchedTemplateOf((await channel.getHistory(CHANNEL_NAME, message.phone).catch(() => []))
+        .filter((row) => row.role !== "suggestion" && row.externalMessageId !== message.messageId).at(-1)?.content ?? "")
+      : undefined;
+    const triage = afterDispatch ? undefined : await startTriage(tickets, {
       offHours: offHours && botSpeaks,
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.
       agent: !!agentConfig,
@@ -401,6 +408,7 @@ export async function POST(request: Request) {
             ? { send: auto.send, answer: doubtBotAnswerer(doubtBotConfig, () => new DbKnowledgeRepository(db).list(200)), agent: !!agentConfig, handedOff: triage?.handedOff }
             : undefined,
           templates,
+          afterDispatch,
           triage: triage?.hooks,
           trustActionUnavailable: trustScope !== "eligible" ? trustScope : !provider ? "ixc_provider_missing"
             : !triage ? "triage_missing" : triage.handedOff ? "ticket_handoff" : undefined,
