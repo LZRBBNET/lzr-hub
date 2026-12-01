@@ -65,6 +65,24 @@ export function extractDocument(text: string): { digits?: string; invalid?: bool
   return sawLength ? { invalid: true } : {};
 }
 
+/** O que fica no histórico no lugar do documento do cliente. */
+export const DOCUMENT_PLACEHOLDER = "[documento omitido]";
+
+/**
+ * O texto do cliente sem CPF/CNPJ, para gravar. A conferência do titular usa o número na hora e ele não fica em lugar
+ * nenhum: em 30/11 o CPF mandado na 2ª via ficou inteiro no histórico da conversa (o desbloqueio e a OS já omitiam).
+ * Só some o que fecha os dígitos verificadores — telefone de 11 dígitos quase nunca fecha — e nunca um número com
+ * cara de protocolo do LZR (AAAAMMDD + 6), que tem os mesmos 14 dígitos de um CNPJ.
+ */
+export function maskDocuments(text: string): string {
+  return text.replace(/(?<!\d)(?:\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}|\d{2}[.\s]?\d{3}[.\s]?\d{3}[/\s]?\d{4}[-\s]?\d{2})(?!\d)/g, (candidate) => {
+    const digits = candidate.replace(/\D/g, "");
+    if (digits.length !== 11 && digits.length !== 14) return candidate;
+    if (digits.length === 14 && /^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}$/.test(digits)) return candidate;
+    return checkDocument(digits).valid ? DOCUMENT_PLACEHOLDER : candidate;
+  });
+}
+
 const money = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const day = (iso: string) => iso.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, "$3/$2/$1");
 
