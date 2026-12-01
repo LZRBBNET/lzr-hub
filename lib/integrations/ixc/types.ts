@@ -50,7 +50,7 @@ export interface IxcServiceDiagnosisData {
   contracts: Array<{ id:string; status:string; internetStatus:string; trustUnlockActive:boolean }>;
   openServiceOrders: Array<{ id:string; status:string; subjectId?:string; openedAt?:string }>;
   /** Sinal recebido/enviado pela ONU, em dBm; `null` = o IXC não tem leitura (ONU desligada ou sem fibra). */
-  fiber?: Array<{ loginId:string; rxDbm:number|null; txDbm:number|null; readAt?:string }>;
+  fiber?: Array<{ loginId:string; rxDbm:number|null; txDbm:number|null; readAt?:string; explicitNoSignal?:boolean }>;
 }
 /** Fatura em aberto da base inteira, para a cobrança proativa: só o que o aviso precisa. */
 export interface IxcDueInvoiceDto { id:string; customerId:string; dueAt:string; value:number }

@@ -99,6 +99,7 @@ export interface AiServiceOrderInput {
   customerId: string; ticketId: string; intent: string; summary: string; protocol: string | null;
   /** O contrato que o cliente escolheu na lista de endereços. */
   contractId?: string;
+  verifiedNoConnection?: boolean;
   /**
    * Pode perguntar ao cliente em qual endereço é: só com o titular provado pelo telefone (e o CPF, quando houve).
    * Identificado só pelo CPF, a lista de endereços iria para um número que não é do cadastro.
@@ -139,7 +140,12 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
     // Só a família técnica conta como "já existe": OS antiga de outro assunto (cobrança, retirada)
     // não é o chamado deste problema — e bloquearia a OS para sempre (o 24088 tem 7 assim, de 2024).
     const open = data.openServiceOrders.find((item) => AI_OS_FAMILY.has(item.subjectId ?? ""));
-    if (open) return { status: "existing", orderId: open.id, detail: `Já existe OS técnica aberta (nº ${open.id}); não abri outra.` };
+    if (open) {
+      if (input.verifiedNoConnection && (!input.contractId ||
+          !await deps.provider.reconcileServiceOrder(input.customerId, input.contractId, open.id, corr).catch(() => undefined)))
+        return { status: "blocked", detail: "Existe OS técnica, mas não confirmei que é neste contrato: a equipe confere." };
+      return { status: "existing", orderId: open.id, detail: `Já existe OS técnica aberta (nº ${open.id}); não abri outra.` };
+    }
     // Contrato e login lidos com prova de lista completa — o diagnóstico só traz 5 de cada.
     const active = await deps.provider.listActiveContracts(input.customerId, corr);
     if (!active.complete || active.ids.length === 0) return { status: "blocked", detail: `Contrato ativo não confirmado (${active.complete ? "nenhum ativo" : "lista incompleta"}): a equipe abre a OS no contrato certo.` };
@@ -179,6 +185,8 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
     const climb = needsClimb(input.summary, fiberRx);
     const vehicle = vehicleFor(climb);
     const subjectId = baseSubject === AI_OS_SUBJECTS.noConnection ? NO_CONNECTION_SUBJECT[vehicle] : baseSubject;
+    if (input.verifiedNoConnection && (!active.complete || active.ids.length !== 1 || !ofContract.complete || ofContract.logins.length !== 1))
+      return { status: "blocked", detail: "Contrato ou login mudou durante a consulta: o suporte verifica antes de abrir OS." };
     // A configuração do assunto é a que a tela do IXC aplica: login obrigatório, de onde vem o endereço e o molde.
     const config = await deps.provider.getOsSubjectConfig(subjectId, corr);
     if (!config?.active) return { status: "blocked", detail: `Assunto ${subjectId} inativo ou não encontrado no IXC: a equipe abre a OS.` };
@@ -202,6 +210,9 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       const parts = addressPartsFrom(source, sources.login, await deps.provider.getCityAndState(String(source.cidade ?? ""), corr));
       if (parts.street) address = { text: renderAddress(config.addressFormat, parts), neighborhood: parts.neighborhood, cityId: parts.cityId, complement: parts.complement, reference: parts.reference, latitude: parts.latitude, longitude: parts.longitude };
     } catch { address = undefined; }
+
+    if (input.verifiedNoConnection && !address?.text)
+      return { status: "blocked", detail: "Não confirmei um endereço para a visita; o suporte precisa verificar." };
 
     // Técnico: os da cidade e do tipo, o com menos OS aberta, alternando no empate. Cidade sem rota → setor distribui.
     let technicianId: string | undefined;

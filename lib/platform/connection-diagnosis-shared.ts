@@ -16,7 +16,7 @@ export interface DiagnosisInput {
   contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean }>;
   openServiceOrders: Array<{ id: string; status: string; subjectId?: string; openedAt?: string }>;
   /** Sinal óptico da ONU, em dBm. `null` = sem leitura. */
-  fiber?: Array<{ loginId: string; rxDbm: number | null; txDbm: number | null; readAt?: string }>;
+  fiber?: Array<{ loginId: string; rxDbm: number | null; txDbm: number | null; readAt?: string; explicitNoSignal?: boolean }>;
 }
 
 /**
@@ -54,6 +54,10 @@ export interface ConnectionDiagnosis {
   incident: ActiveIncident | null;
   /** Sinal da fibra na ONU; `null` quando o IXC não tem o dado (cliente sem fibra, leitura que falhou). */
   signal?: FiberSignal | null;
+  /** Evidência para uma decisão automática no endereço certo; ausente se houver ambiguidade. */
+  visitEvidence?: { contractId: string; signal: "missing" | "critical" | "reaching" };
+  visitTroubleshooting?: boolean;
+  visitContractId?: string;
 }
 
 /**
@@ -132,7 +136,22 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     verdict = "unknown";
     next = "O IXC não deu dado suficiente: o atendente precisa verificar.";
   }
-  return { at: new Date(now).toISOString(), verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal };
+  const active = input.contracts.filter((item) => item.status === "A");
+  const addressed = active.length === 1 && contract?.id === active[0].id && !!login?.id &&
+    login.contractId === contract.id && input.logins.filter((item) => item.contractId === contract.id).length === 1;
+  const opticalAt = reading?.readAt?.replace(" ", "T") ?? "";
+  // IXC fornece a hora local da BB NET quando não inclui fuso.
+  const opticalStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(opticalAt)
+    ? Date.parse(opticalAt + "-03:00") : Date.parse(opticalAt);
+  const freshOptical = reading?.loginId === login?.id && Number.isFinite(opticalStamp) &&
+    opticalStamp <= now && now - opticalStamp <= 30 * 60_000;
+  const observed = freshOptical && signal?.level === "critical" ? "critical"
+    : freshOptical && reading?.explicitNoSignal && signal?.level === "none" && login?.online === false ? "missing"
+    : login?.online === true || (freshOptical && (signal?.level === "good" || signal?.level === "borderline")) ? "reaching"
+    : undefined;
+  const visitEvidence = addressed && contract?.internetStatus === "A" && observed
+    ? { contractId: contract.id, signal: observed } as const : undefined;
+  return { at: new Date(now).toISOString(), verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
 }
 
 export const VERDICT_LABELS: Record<DiagnosisVerdict, string> = {

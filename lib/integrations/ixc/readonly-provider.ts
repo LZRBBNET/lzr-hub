@@ -499,7 +499,7 @@ export class IxcReadonlyProvider {
     const fiber=loginId?await this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId).catch(()=>[]):[];
     const dbm=(raw:Record<string,unknown>,key:string)=>{const value=Number(String(raw[key]??"").replace(",","."));return Number.isFinite(value)&&value!==0?value:null;};
     return {
-      fiber:fiber.map((raw)=>({loginId:String(raw.id_login??loginId),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal")})),
+      fiber:fiber.map((raw)=>({loginId:String(raw.id_login??loginId),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal"),...( /^0+(?:[.,]0+)?$/.test(String(raw.sinal_rx??"").trim()) ? {explicitNoSignal:true} : {})})),
       logins:logins.map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"?false:null,lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
       contracts:contracts.map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S"})),
       // "F" é finalizada; o resto ainda está na fila de alguém.
