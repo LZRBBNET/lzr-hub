@@ -21,7 +21,7 @@ export type TrustUnlocker = (input: AiTrustUnlockInput) => Promise<TrustUnlockOu
 export type ServiceOrderOpener = (input: AiServiceOrderInput) => Promise<AiServiceOrderResult | undefined>;
 import {
   ASK_CPF_TEXT, CPF_REMINDER_TEXT, INVALID_CPF_TEXT, INVOICE_INTENTS, MAX_CPF_ATTEMPTS, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT,
-  extractDocument, invoiceDraft, type InvoiceSelfService,
+  billingChoiceText, selectedInvoiceText, extractDocument, type InvoicePreviewItem, type InvoiceSelfService,
 } from "./invoice-self-service-shared.ts";
 import {
   CLARIFY_BELOW, CLARIFY_TEXT, DIAGNOSABLE_INTENTS, IDENTIFICATION_LABELS, QUEUE_LABELS, TRIAGE_LIST, isBusinessHours, nextOpeningText, offHoursMenuText, offHoursNote, formatProtocol, menuChoice, protocolFooter, queueForIntent,
@@ -255,10 +255,13 @@ export async function diagnoseTicket(repository: TicketRepository, ticket: Ticke
 }
 
 /** O que a segunda via precisa do IXC. Injetado, como o diagnóstico: a triagem não conhece o IXC. */
+type OpenInvoice = { id: string; dueAt?: string; value?: number; paymentCode?: string; customerId?: string; status?: string; valueSource?: string };
+type InvoiceMethod = "pix" | "boleto";
+
 export interface InvoiceLookup {
   /** CPF/CNPJ gravado no cadastro (com ou sem máscara). Lança se o IXC não responder. */
   documentOf(ixcCustomerId: string): Promise<string | undefined>;
-  openInvoices(ixcCustomerId: string): Promise<Array<{ id: string; dueAt?: string; value?: number; paymentCode?: string }>>;
+  openInvoices(ixcCustomerId: string): Promise<OpenInvoice[]>;
   /** PIX copia-e-cola de uma fatura (`get_pix`). Ausente = sem PIX no rascunho. */
   pixCode?(invoiceId: string): Promise<{ copyPaste: string; expiresAt: string | null }>;
 }
@@ -271,6 +274,8 @@ export interface InvoiceOptions {
    * rascunho pronto na ficha.
    */
   sendData: boolean;
+  excludedIds?: ReadonlySet<string>;
+  maySend?: () => Promise<boolean>;
   budgetMs?: number;
   now?: () => number;
 }
@@ -286,25 +291,65 @@ function withinBudget<T>(promise: Promise<T>, ms: number): Promise<T> {
  * do ar vira "não consegui consultar", nunca "não confere" — acusar o cliente de
  * errar o próprio CPF por falha nossa seria mentir para ele.
  */
-export async function verifyHolder(ticket: TicketRow, digits: string, invoice: InvoiceOptions, attempts: number): Promise<InvoiceSelfService> {
+function invoiceDay(at: number) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Maceio", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at);
+  const p = (type: string) => parts.find(part => part.type === type)?.value;
+  return `${p("year")}-${p("month")}-${p("day")}`;
+}
+
+function invoiceMethod(text: string): InvoiceMethod {
+  const normalized = text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  return /\b(?:boleto|linha digitavel|codigo de barras)\b/.test(normalized) &&
+    !/\b(?:quero|manda|mande|enviar|tem)\s+(?:(?:o|um)\s+)?pix\b/.test(normalized) ? "boleto" : "pix";
+}
+
+async function eligibleInvoices(customerId: string, invoice: InvoiceOptions, now: number): Promise<InvoicePreviewItem[]> {
+  const rows = await withinBudget(invoice.lookup.openInvoices(customerId), invoice.budgetMs ?? DIAGNOSIS_BUDGET_MS);
+  const today = invoiceDay(now);
+  const seen = new Set<string>();
+  return rows.flatMap(item => {
+    const dueAt = item.dueAt?.slice(0, 10) ?? "";
+    if (!/^[1-9]\d*$/.test(item.id) || seen.has(item.id) || invoice.excludedIds?.has(item.id) ||
+      (item.customerId !== undefined && item.customerId !== customerId) || (item.status !== undefined && item.status !== "A") ||
+      (item.valueSource !== undefined && item.valueSource !== "open-balance") || !Number.isFinite(item.value) || (item.value ?? 0) <= 0 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(dueAt) || new Date(Date.parse(dueAt) || 0).toISOString().slice(0, 10) !== dueAt ||
+      dueAt >= today) return [];
+    seen.add(item.id);
+    return [{ id: item.id, dueAt, value: item.value!, overdue: true, paymentCode: item.paymentCode ?? null }];
+  });
+}
+
+async function invoiceOutput(item: InvoicePreviewItem, invoice: InvoiceOptions, method: InvoiceMethod, allowPix: boolean) {
+  let pix: InvoiceSelfService["pix"] = null;
+  if (method === "pix" && allowPix && invoice.lookup.pixCode) {
+    try {
+      if (invoice.maySend && !await invoice.maySend()) return { pix, draft: selectedInvoiceText(item, method, pix) };
+      const result = await withinBudget(invoice.lookup.pixCode(item.id), invoice.budgetMs ?? DIAGNOSIS_BUDGET_MS);
+      if (/^000201\S{20,}$/.test(result.copyPaste)) pix = { invoiceId: item.id, ...result };
+    } catch { /* sem código não há confirmação */ }
+  }
+  return { pix, draft: selectedInvoiceText(item, method, pix) };
+}
+
+export async function verifyHolder(ticket: TicketRow, digits: string, invoice: InvoiceOptions, attempts: number, method: InvoiceMethod = "pix", allowPix = false): Promise<InvoiceSelfService> {
   const now = (invoice.now ?? Date.now)();
   const at = iso(now);
-  const budget = invoice.budgetMs ?? DIAGNOSIS_BUDGET_MS;
+  const customerId = ticket.ixcCustomerId ?? "";
   try {
-    const document = await withinBudget(invoice.lookup.documentOf(ticket.ixcCustomerId ?? ""), budget);
+    const document = await withinBudget(invoice.lookup.documentOf(customerId), invoice.budgetMs ?? DIAGNOSIS_BUDGET_MS);
     if (!document || document.replace(/\D/g, "") !== digits) return { step: "mismatch", at, attempts };
-    const today = at.slice(0, 10);
-    const invoices = (await withinBudget(invoice.lookup.openInvoices(ticket.ixcCustomerId ?? ""), budget)).map((item) => ({
-      id: item.id, dueAt: item.dueAt ?? null, value: item.value ?? null,
-      overdue: !!item.dueAt && item.dueAt.slice(0, 10) < today, paymentCode: item.paymentCode ?? null,
-    }));
-    // PIX só da que vence primeiro, e só depois do titular confirmado. Se o IXC
-    // não devolver, a conferência continua valendo: o rascunho sai sem o código.
-    let pix: InvoiceSelfService["pix"] = null;
-    if (invoices[0] && invoice.lookup.pixCode) {
-      try { pix = { invoiceId: invoices[0].id, ...(await withinBudget(invoice.lookup.pixCode(invoices[0].id), budget)) }; } catch { pix = null; }
-    }
-    return { step: "verified", at, attempts, invoices, pix, draft: invoiceDraft(invoices, pix) };
+    const invoices = await eligibleInvoices(customerId, invoice, now);
+    const verified = { at, attempts, paymentMethod: method, verifiedHolderId: customerId };
+    if (invoices.length > 1 && invoices.length <= 5)
+      return { ...verified, step: "awaiting_billing_choice", invoices: invoices.map(x=>({...x,paymentCode:null})), pix: null, draft: billingChoiceText(invoices) };
+    if (invoices.length !== 1) return { ...verified, step: "verified", invoices: [], pix: null, draft: invoices.length > 5
+      ? "Encontrei várias faturas vencidas. Vou deixar com o financeiro para conferir a fatura que você quer."
+      : "Não encontrei uma fatura vencida em aberto que eu possa enviar por aqui. Se você quer uma fatura que vence hoje ou em outra data, me diga o vencimento para a equipe conferir." };
+    const item = invoices[0];
+    const output = await invoiceOutput(item, invoice, method, allowPix);
+    if (!allowPix && method === "pix")
+      output.draft = "Titular confirmado. Fatura vencida identificada; o financeiro precisa conferir e enviar o Pix.";
+    return { ...verified, step: "verified", invoices, ...output };
   } catch {
     return { step: "unavailable", at, attempts };
   }
@@ -312,7 +357,7 @@ export async function verifyHolder(ticket: TicketRow, digits: string, invoice: I
 
 /** A leitura de verdade para a segunda via: o documento do cadastro e as faturas em aberto, uma consulta cada. */
 export function ixcInvoiceLookup(
-  provider: { getCustomerRecord(customerId: string, correlationId: string): Promise<Record<string, unknown> | undefined>; listOpenInvoicesOf(customerId: string, correlationId: string): Promise<Array<{ id: string; dueAt?: string; value?: number; paymentCode?: string }>> },
+  provider: { getCustomerRecord(customerId: string, correlationId: string): Promise<Record<string, unknown> | undefined>; listOpenInvoicesOf(customerId: string, correlationId: string, limit?: number, requireComplete?: boolean): Promise<OpenInvoice[]> },
   correlationId: string,
   pixCode?: (invoiceId: string, correlationId: string) => Promise<{ copyPaste: string; expiresAt: string | null }>,
 ): InvoiceLookup {
@@ -322,14 +367,14 @@ export function ixcInvoiceLookup(
       const document = String((await provider.getCustomerRecord(customerId, correlationId))?.cnpj_cpf ?? "").trim();
       return document || undefined;
     },
-    openInvoices: (customerId) => provider.listOpenInvoicesOf(customerId, correlationId),
+    openInvoices: (customerId) => provider.listOpenInvoicesOf(customerId, correlationId, 25, true),
   };
 }
 
 /** A IA pediu o CPF e ainda espera — a resposta a isso não pode cair na regra "uma por espera". */
 export function awaitingCpf(ticket: TicketRow): boolean {
   const step = ticket.selfService?.step;
-  return step === "awaiting_cpf" || step === "awaiting_choice" || (step === "invalid_cpf" && (ticket.selfService?.attempts ?? 0) < MAX_CPF_ATTEMPTS);
+  return step === "awaiting_cpf" || step === "awaiting_billing_choice" || step === "awaiting_choice" || (step === "invalid_cpf" && (ticket.selfService?.attempts ?? 0) < MAX_CPF_ATTEMPTS);
 }
 
 /**
@@ -345,10 +390,11 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
   // cadastros que têm ESTE telefone. CPF de cadastro sem o telefone não vale para fatura — a regra continua sendo
   // telefone e CPF do mesmo cadastro, só que o telefone deixou de precisar ser único.
   const ambiguous = () => ticket.identification === "ambiguous" && !!byDocument;
-  const canVerify = () => !!invoice && open() && ((ticket.identification === "identified" && !!ticket.ixcCustomerId) || ambiguous());
+  const canVerify = (explicitRestart = false) => !!invoice && (open() || explicitRestart) && ticket.stage !== "handoff" &&
+    ((ticket.identification === "identified" && !!ticket.ixcCustomerId) || ambiguous());
   const save = (state: InvoiceSelfService) => repository.update(ticket.id, { selfService: state });
 
-  async function holderTurn(found: { digits?: string; invalid?: boolean }, intent: Intent, autoReply: boolean): Promise<TriageTurn> {
+  async function holderTurn(found: { digits?: string; invalid?: boolean }, intent: Intent, autoReply: boolean, method: InvoiceMethod): Promise<TriageTurn> {
     const attempts = (ticket.selfService?.attempts ?? 0) + 1;
     const at = iso((invoice?.now ?? Date.now)());
     if (!found.digits) {
@@ -356,7 +402,7 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
       return {
         text: last ? "Não consegui confirmar o titular por aqui, mas fica tranquilo: um atendente vai te ajudar nesta conversa." : INVALID_CPF_TEXT,
         status: last ? "replied" : "waiting_customer", intent, label: last ? "Conferência do titular" : "Pedido do CPF",
-        after: async () => { await save({ step: "invalid_cpf", at, attempts }); },
+        after: async () => { await save({ step: "invalid_cpf", at, attempts, paymentMethod: method }); },
       };
     }
     if (ambiguous()) {
@@ -374,18 +420,48 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
       await repository.update(ticket.id, { identification: "identified", ixcCustomerId: match.id }).catch(() => undefined);
     }
     // A conferência aconteceu, a resposta chegando ou não ao cliente: grava já.
-    const state = await verifyHolder(ticket, found.digits, invoice as InvoiceOptions, attempts);
+    const state = await verifyHolder(ticket, found.digits, invoice as InvoiceOptions, attempts, method, autoReply && !!invoice?.sendData);
     await save(state).catch(() => undefined);
-    const text = state.step === "verified"
+    const text = state.step === "verified" || state.step === "awaiting_billing_choice"
       // Modo observação: o rascunho com a fatura vai para o atendente, que confere e envia.
       ? (!autoReply || invoice?.sendData ? state.draft ?? VERIFIED_HANDOFF_TEXT : VERIFIED_HANDOFF_TEXT)
       : state.step === "mismatch" ? MISMATCH_TEXT : UNAVAILABLE_TEXT;
-    return { text, status: "replied", intent, label: "Conferência do titular" };
+    return { text, status: state.step === "awaiting_billing_choice" && autoReply && invoice?.sendData ? "waiting_customer" : "replied", intent, label: "Conferência do titular" };
   }
 
   return {
     // A resposta ao pedido do CPF — ou o CPF mandado num atendimento que já é de fatura.
     intercept: async (text, { autoReply }) => {
+      if (servicePreferences(text, []).dispute || promisesPayment(text)) return undefined;
+      const pending = ticket.selfService;
+      if (pending?.step === "awaiting_billing_choice" && invoice && autoReply && invoice.sendData && !pending.purpose) {
+        const intent = (ticket.intent ?? "financial_invoice") as Intent;
+        const turn = (text: string, waiting = false): TriageTurn => ({
+          text, status: waiting ? "waiting_customer" : "replied", intent, label: "Seleção de fatura vencida",
+        });
+        const now = (invoice.now ?? Date.now)();
+        const age = now - Date.parse(pending.at);
+        const offered = pending.invoices ?? [];
+        const selected = /^\s*(?:op[cç][aã]o\s+)?([1-5])[.!]?\s*$/i.exec(text)?.[1];
+        if (!Number.isFinite(age) || age < 0 || age > 10 * 60_000 ||
+            ticket.stage === "handoff" || pending.verifiedHolderId !== ticket.ixcCustomerId || !ticket.ixcCustomerId) {
+          await save({ step: "unavailable", at: iso(now), attempts: pending.attempts });
+          return turn("Essa seleção não está mais válida. O financeiro pode conferir a fatura com você.");
+        }
+        const picked = selected ? offered[Number(selected) - 1] : undefined;
+        if (!picked) return turn(billingChoiceText(offered), true);
+        try {
+          const current = (await eligibleInvoices(ticket.ixcCustomerId, invoice, now)).find(item =>
+            item.id === picked.id && item.dueAt === picked.dueAt && item.value === picked.value);
+          if (!current) {
+            await save({ step: "unavailable", at: iso(now), attempts: pending.attempts });
+            return turn("Essa fatura mudou ou já não está em aberto. Não enviei nenhum código. O financeiro pode conferir.");
+          }
+          const output = await invoiceOutput(current, invoice, pending.paymentMethod ?? "pix", true);
+          await save({ ...pending, step: "verified", invoices: [current], ...output });
+          return turn(output.draft);
+        } catch { return turn("Não consegui confirmar os dados dessa fatura agora. Nenhum código foi enviado."); }
+      }
       if (!canVerify() || !(awaitingCpf(ticket) || INVOICE_INTENTS.has(ticket.intent ?? ""))) return undefined;
       const found = extractDocument(text);
       // "Ok", "vou pegar", "um momento" logo depois do pedido do CPF: lembrete curto, sem ir ao classificador.
@@ -395,15 +471,16 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
       // disso é outro número qualquer (um telefone com DDD também tem 11 dígitos).
       if (!found.digits && !(found.invalid && awaitingCpf(ticket))) return undefined;
       const intent = (INVOICE_INTENTS.has(ticket.intent ?? "") ? ticket.intent : "financial_invoice") as Intent;
-      return holderTurn(found, intent, autoReply);
+      return holderTurn(found, intent, autoReply, ticket.selfService?.paymentMethod ?? invoiceMethod(text));
     },
     afterClassify: async (classified, { text, autoReply }) => {
-      if (!INVOICE_INTENTS.has(classified.intent) || !canVerify()) return undefined;
+      const explicitRestart = ticket.selfService?.step === "verified" && /segunda via|2[ªa]? via|\bpix\b|\bboleto\b/i.test(text);
+      if (!INVOICE_INTENTS.has(classified.intent) || !canVerify(explicitRestart)) return undefined;
       // Contestação ("não uso mais, por que estão me cobrando?") e promessa ("só tenho dia 12") não são pedido de
       // segunda via: pedir CPF e mandar PIX ali é cobrar quem reclama. A resposta acolhe e vai para o financeiro.
       if (servicePreferences(text, []).dispute || promisesPayment(text)) return undefined;
       const found = extractDocument(text);
-      if (found.digits) return holderTurn(found, classified.intent, autoReply);
+      if (found.digits) return holderTurn(found, classified.intent, autoReply, invoiceMethod(text));
       // Sem documento na fala, a IA pede — só quando é ela quem fala. No modo
       // observação a ficha mostra ao atendente que o CPF ainda falta.
       if (!autoReply) return undefined;
@@ -412,7 +489,7 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
       const asked = ticket.selfService?.step === "awaiting_cpf";
       return {
         text: asked ? CPF_REMINDER_TEXT : ASK_CPF_TEXT, status: "waiting_customer", intent: classified.intent, label: "Pedido do CPF",
-        after: async (delivered) => { if (delivered) await save({ step: "awaiting_cpf", at, attempts: 0 }); },
+        after: async (delivered) => { if (delivered) await save({ step: "awaiting_cpf", at, attempts: 0, paymentMethod: invoiceMethod(text) }); },
       };
     },
   };

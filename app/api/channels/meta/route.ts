@@ -371,6 +371,8 @@ export async function POST(request: Request) {
       invoice: provider ? {
         lookup: ixcInvoiceLookup(provider, correlationId, (invoiceId, corr) => fetchPixCode({ baseUrl: ixcConfig.ixcBaseUrl!, token: ixcConfig.ixcToken! }, invoiceId, corr)),
         sendData: aiInvoiceEnabled(),
+        maySend: async () => aiInvoiceEnabled() && botMayReply(await new DbConversationStateRepository(db).get(CHANNEL_NAME, message.phone)),
+        excludedIds: new Set((process.env.LZR_SELF_SERVICE_EXCLUDED_INVOICE_IDS ?? "").split(",").map(value => value.trim()).filter(value => /^[1-9]\d*$/.test(value))),
       } : undefined,
     });
     // `wamid` é a chave de idempotência: a Meta reenvia o webhook quando não

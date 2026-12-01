@@ -100,7 +100,7 @@ export function currentTicketGates(ticket: TicketGatesInput | undefined, now = D
   }
 
   const flow = ticket.selfService;
-  const pendingStep = flow?.step === "awaiting_cpf" || (flow?.step === "invalid_cpf"
+  const pendingStep = flow?.step === "awaiting_cpf" || flow?.step === "awaiting_billing_choice" || (flow?.step === "invalid_cpf"
     && !(typeof flow.attempts === "number" && flow.attempts >= MAX_CPF_ATTEMPTS));
   const stepAt = Date.parse(flow?.at ?? "");
   const stepProvenStale = Number.isFinite(stepAt) && now - stepAt > REPLY_WINDOW_MS;

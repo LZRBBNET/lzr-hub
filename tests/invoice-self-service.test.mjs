@@ -45,7 +45,7 @@ test("o rascunho leva vencimento, valor, situação e a linha digitável quando 
 
 /* ------------------------------------------------------------ fluxo --- */
 
-function montar({ autoReply = true, sendData = false, identificado = true, documento = "529.982.247-25", faturas, documentOf, budgetMs, pixCode } = {}) {
+function montar({ autoReply = true, sendData = false, identificado = true, documento = "529.982.247-25", faturas, documentOf, budgetMs, pixCode, excludedIds, now = HOJE } = {}) {
   const channel = new MemoryChannelRepository();
   const tickets = new MemoryTicketRepository();
   const claims = new MemoryReplyRepository();
@@ -60,7 +60,7 @@ function montar({ autoReply = true, sendData = false, identificado = true, docum
   };
   const lookup = {
     documentOf: documentOf ?? (async () => { leituras.documento++; return documento; }),
-    openInvoices: async () => { leituras.faturas++; return faturas ?? [{ id: "77", dueAt: "2026-10-10", value: 99.9, paymentCode: "34191.79001" }]; },
+    openInvoices: async () => { leituras.faturas++; return (typeof faturas === "function" ? faturas(leituras.faturas) : faturas) ?? [{ id: "77", dueAt: "2026-10-10", value: 99.9, paymentCode: "34191.79001" }]; },
     ...(pixCode ? { pixCode } : {}),
   };
   let n = 0;
@@ -68,7 +68,7 @@ function montar({ autoReply = true, sendData = false, identificado = true, docum
     const wamid = `wamid.E${++n}`;
     const triage = await startTriage(tickets, {
       channel: CHANNEL_NAME, conversationId: CLIENTE, lookup: async () => (identificado ? { id: "21857" } : undefined),
-      invoice: { lookup, sendData, budgetMs, now: () => HOJE },
+      invoice: { lookup, sendData, budgetMs, excludedIds, now: () => now },
     });
     const auto = await metaAutoReplyOptions({
       enabled: autoReply, states, messages: channel, claims, config, channel: CHANNEL_NAME,
@@ -98,7 +98,7 @@ test("CPF que confere com o cadastro do número: titular confirmado, fatura lida
   assert.equal(enviados[1], VERIFIED_HANDOFF_TEXT, "sem FEATURE_AI_INVOICE a IA só confirma; quem manda a fatura é o atendente");
   assert.equal(ticket().selfService.step, "verified");
   assert.equal(ticket().selfService.invoices[0].overdue, true);
-  assert.match(ticket().selfService.draft, /Linha digitável/, "o rascunho fica pronto na ficha");
+  assert.match(ticket().selfService.draft, /linha digitável/i, "o rascunho fica pronto na ficha");
   assert.deepEqual(leituras, { documento: 1, faturas: 1 });
   assert.equal(metrics.outcomes.at(-1).intentSource, "flow", "o CPF não passou pelo classificador");
 });
@@ -107,7 +107,7 @@ test("com FEATURE_AI_INVOICE a IA manda a fatura", async () => {
   const { receber, enviados } = montar({ sendData: true });
   await receber("quero a segunda via do boleto");
   await receber("52998224725");
-  assert.match(enviados[1], /titular confirmado! Encontrei 1 fatura em aberto/);
+  assert.match(enviados[1], /linha digitável/i);
   assert.match(enviados[1], /34191\.79001/);
 });
 
@@ -165,7 +165,7 @@ test("modo observação: nada é pedido; se o cliente manda o CPF, o atendente r
 
   const cpf = await receber("meu cpf 52998224725");
   assert.equal(enviados.length, 0);
-  assert.match(cpf.suggestion, /titular confirmado! Encontrei 1 fatura em aberto/);
+  assert.match(cpf.suggestion, /Titular confirmado.*[Ff]atura vencida/);
   assert.equal(ticket().selfService.step, "verified");
 });
 
@@ -190,17 +190,17 @@ test("número de 11 dígitos que não é CPF só conta como \"CPF errado\" quand
 
 const PIX = "00020126970014br.gov.bcb.pix2575qrcodes.exemplo/cobv/abc5204000053039865404099.905802BR6304ABCD";
 
-test("com o titular confirmado, o rascunho leva o PIX copia e cola da fatura que vence primeiro", async () => {
+test("pedido genérico e uma vencida: o Pix é a primeira opção", async () => {
   const pedidos = [];
   const { receber, ticket, enviados } = montar({ sendData: true, pixCode: async (id) => { pedidos.push(id); return { copyPaste: PIX, expiresAt: "19/01/2027 00:00:00" }; } });
-  await receber("quero a segunda via do boleto");
+  await receber("me manda a segunda via da minha fatura");
   await receber(CPF);
   assert.deepEqual(pedidos, ["77"], "PIX só da que vence primeiro, e só depois do titular confirmado");
   assert.equal(ticket().selfService.pix.copyPaste, PIX);
-  assert.match(enviados[1], /PIX copia e cola da que vence primeiro \(R\$\s?99,90\):$/);
+  assert.match(enviados[1], /Pix da fatura vencida em 10\/10\/2026 \(R\$\s?99,90\)/);
   assert.equal(enviados[2], PIX, "o código sai numa mensagem só dele, para copiar sem o texto junto");
   assert.match(enviados[1], /Pix Copia e Cola\* \(não é link\)/, "o cliente do backup achava que o código era link");
-  assert.match(ticket().selfService.draft, /:\n0002012697/, "o rascunho guardado continua inteiro");
+  assert.match(ticket().selfService.draft, /\n0002012697/, "o rascunho guardado continua inteiro");
   assert.doesNotMatch(enviados[1], /Linha digitável/, "com PIX, a linha digitável não vai junto");
 });
 
@@ -243,12 +243,12 @@ test("máscara: só some documento válido; telefone, protocolo e número qualqu
 
 test("segunda via: CPF com ponto no lugar do hífen confirma o titular sem expor o documento", async () => {
   const cpfComPontos = CPF.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3.$4");
-  const { receber, enviados, leituras, ticket, channel } = montar({ sendData: true });
+  const { receber, enviados, leituras, ticket, channel } = montar({ sendData: true, pixCode: async () => ({ copyPaste: PIX, expiresAt: null }) });
   await receber("Quero o Pix");
   const result = await receber(cpfComPontos);
   assert.equal(result.autoReply, true);
   assert.equal(ticket().selfService.step, "verified");
-  assert.match(enviados[1], /titular confirmado/i);
+  assert.match(enviados[1], /Pix da fatura vencida/i);
   assert.deepEqual(leituras, { documento: 1, faturas: 1 });
   const history = await channel.getHistory(CHANNEL_NAME, CLIENTE);
   assert.ok(history.some(message => message.content === DOCUMENT_PLACEHOLDER));
@@ -264,4 +264,60 @@ test("separadores alternativos não liberam documento inválido ou de outro titu
   await receber(pontuar(OUTRO_CPF));
   assert.equal(enviados[1], MISMATCH_TEXT);
   assert.equal(leituras.faturas, 0);
+});
+
+const vencida = { id: "77", dueAt: "2026-10-10", value: 42, customerId: "21857", status: "A", valueSource: "open-balance" };
+const extra = { ...vencida, id: "88", dueAt: "2026-10-16", value: 85 };
+
+test("única vencida elegível: Pix só dela, sem título de cortesia, baixado, alheio ou que vence hoje", async () => {
+  const calls = [];
+  const faturas = [{ ...vencida, id: "55", dueAt: "2026-10-08" }, { ...extra, dueAt: "2026-10-21" },
+    { ...extra, id: "67", status: "R" }, { ...extra, id: "68", customerId: "999" }, vencida];
+  const { receber, enviados } = montar({ sendData: true, faturas, excludedIds: new Set(["55"]),
+    pixCode: async id => { calls.push(id); return { copyPaste: PIX, expiresAt: null }; } });
+  await receber("Oi me manda a segunda via da minha fatura por favor"); await receber("529.982.247-25");
+  assert.deepEqual(calls, ["77"]);
+  assert.match(enviados[1], /10\/10\/2026/);
+  assert.doesNotMatch(enviados[1], /08\/10|21\/10/);
+});
+
+test("duas vencidas: não busca Pix até cliente selecionar, depois relê e envia só a escolhida", async () => {
+  const calls = [];
+  const { receber, enviados, leituras } = montar({ sendData: true, faturas: [vencida, extra],
+    pixCode: async id => { calls.push(id); return { copyPaste: PIX, expiresAt: null }; } });
+  await receber("segunda via"); await receber(CPF);
+  assert.deepEqual(calls, []);
+  assert.match(enviados[1], /Qual você quer/);
+  await receber("2");
+  assert.deepEqual(calls, ["88"]);
+  assert.equal(leituras.faturas, 2);
+  assert.match(enviados[2], /16\/10\/2026/);
+});
+
+test("título escolhido que deixou de estar aberto não gera Pix", async () => {
+  const calls = [];
+  const { receber, enviados } = montar({ sendData: true, faturas: leitura => leitura === 1 ? [vencida, extra] : [vencida],
+    pixCode: async id => { calls.push(id); return { copyPaste: PIX, expiresAt: null }; } });
+  await receber("me manda a segunda via da minha fatura"); await receber(CPF);
+  await receber("2");
+  assert.deepEqual(calls, []);
+  assert.match(enviados.at(-1), /não está em aberto/);
+});
+
+test("calendário de Sergipe: vencimento de hoje não vira vencido à meia-noite UTC", async () => {
+  const calls = [];
+  const { receber, enviados } = montar({ sendData: true, now: Date.parse("2026-10-22T01:00:00Z"),
+    faturas: [{ ...vencida, dueAt: "2026-10-21" }], pixCode: async id => { calls.push(id); return { copyPaste: PIX, expiresAt: null }; } });
+  await receber("segunda via"); await receber(CPF);
+  assert.deepEqual(calls, []);
+  assert.match(enviados.at(-1), /Não encontrei uma fatura vencida/);
+});
+
+test("pedido explícito de boleto não toca no Pix, mesmo com código disponível", async () => {
+  const calls = [];
+  const { receber, enviados } = montar({ sendData: true, faturas: [{ ...vencida, paymentCode: "34191.79001" }],
+    pixCode: async id => { calls.push(id); return { copyPaste: PIX, expiresAt: null }; } });
+  await receber("quero o boleto da fatura"); await receber(CPF);
+  assert.deepEqual(calls, []);
+  assert.match(enviados.at(-1), /34191.79001/);
 });

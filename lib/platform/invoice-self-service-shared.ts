@@ -18,7 +18,7 @@ export const INVOICE_INTENTS = new Set(["financial_invoice", "financial_pix"]);
 /** Tentativas de CPF antes de passar para o atendente. */
 export const MAX_CPF_ATTEMPTS = 2;
 
-export type InvoiceStep = "awaiting_cpf" | "invalid_cpf" | "verified" | "mismatch" | "unavailable" | "awaiting_choice";
+export type InvoiceStep = "awaiting_cpf" | "invalid_cpf" | "verified" | "mismatch" | "unavailable" | "awaiting_choice" | "awaiting_billing_choice";
 
 export interface InvoicePreviewItem { id: string; dueAt: string | null; value: number | null; overdue: boolean; paymentCode: string | null }
 
@@ -30,6 +30,7 @@ export interface InvoiceSelfService {
   purpose?: "trust_unlock" | "service_order";
   verifiedHolderId?: string;
   unlockPromptMessageId?: string;
+  paymentMethod?: "pix" | "boleto";
   /** OS de cliente com mais de um contrato: os endereços oferecidos, na ordem em que o cliente os viu. */
   options?: Array<{ contractId: string; label: string }>;
   /** Faturas em aberto do titular confirmado. Ausente antes da confirmação. */
@@ -110,6 +111,20 @@ export function invoiceDraft(invoices: InvoicePreviewItem[], pix?: InvoiceSelfSe
   return `${intro}\n${lines.join("\n")}${code}`;
 }
 
+export function billingChoiceText(items: InvoicePreviewItem[]): string {
+  return "Encontrei mais de uma fatura vencida. Qual você quer? Responda com o número da opção:\n" +
+    items.map((item, i) => `${i + 1}. ${day(item.dueAt!)} · ${money(item.value!)}`).join("\n");
+}
+
+export function selectedInvoiceText(item: InvoicePreviewItem, method: "pix" | "boleto", pix?: InvoiceSelfService["pix"]): string {
+  const label = `fatura vencida em ${day(item.dueAt!)} (${money(item.value!)})`;
+  if (method === "boleto")
+    return item.paymentCode ? `Pronto, aqui está a linha digitável da ${label}:\n${item.paymentCode}`
+      : "Não encontrei a linha digitável dessa fatura no IXC. O financeiro pode conferir o boleto pra você.";
+  return pix ? `Segue o Pix da ${label}. No app do seu banco, escolha *Pix Copia e Cola* (não é link).\n${pix.copyPaste}`
+    : "Não consegui obter o Pix dessa fatura no IXC. O financeiro pode conferir pra você.";
+}
+
 /**
  * Código PIX no fim do texto sai numa mensagem só dele. Copiar uma mensagem do WhatsApp copia a mensagem inteira:
  * com o texto junto, o banco recusa o código. A atendente de Itabaiana manda o código sozinho ~3 mil vezes no backup.
@@ -128,4 +143,5 @@ export const INVOICE_STEP_LABELS: Record<InvoiceStep, string> = {
   mismatch: "CPF não confere com o cadastro do número",
   unavailable: "IXC não respondeu à conferência",
   awaiting_choice: "IA perguntou em qual endereço é o problema",
+  awaiting_billing_choice: "IA perguntou qual fatura vencida enviar",
 };

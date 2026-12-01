@@ -62,7 +62,7 @@ function montar({ identify, byDocument }) {
   const config = { accessToken: "T", phoneNumberId: "999", graphVersion: "v26.0",
     fetcher: async (_url, init) => { enviados.push(JSON.parse(init.body)); return { status: 200, json: async () => ({ messages: [{ id: `wamid.S${++saida}` }] }) }; } };
   const invoice = {
-    lookup: { documentOf: async () => "529.982.247-25", openInvoices: async () => [{ id: "77", dueAt: "2026-10-10", value: 99.9 }], pixCode: async () => ({ copyPaste: "000201PIXDETESTE", expiresAt: null }) },
+    lookup: { documentOf: async () => "529.982.247-25", openInvoices: async () => [{ id: "77", dueAt: "2026-10-10", value: 99.9 }], pixCode: async () => ({ copyPaste: "000201PIXDETESTE0123456789ABCDE", expiresAt: null }) },
     sendData: true, now: () => NOITE,
   };
   let n = 0;
