@@ -519,7 +519,7 @@ test("um modelo que confunde resposta curta, recusa ou mudança de assunto não 
     await f.receber(message);
     assert.doesNotMatch(f.textos().at(-1),/Liberei|agendei|Vou verificar a liberação|Não tenho uma confirmação do sistema/);
   }
-  assert.ok(f.textos().some(text => /Só para confirmar/.test(text)), "a proposta sem respaldo deve ser descartada");
+  assert.ok(f.textos().some(text => /Só para confirmar|o que você precisa agora/.test(text)), "a proposta sem respaldo deve ser descartada");
   assert.equal(trust,0);
   assert.equal(orders,0);
 });
@@ -718,4 +718,9 @@ test("a IA não repete a pergunta que já fez no pedido técnico: fecha o pedido
   await receber("minha internet caiu");
   await receber("não sei");
   assert.equal(pedidos.length, 1, "a segunda vez da mesma pergunta vira pedido fechado");
+});
+
+test("'ta blz' depois da segunda via entregue é despedida, não 'não entendi' (01/12)", () => {
+  assert.match(courtesyReply("ta blz"), /Combinado/);
+  assert.match(courtesyReply("ok obrigada"), /Combinado|Por nada/);
 });

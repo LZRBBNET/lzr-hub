@@ -185,7 +185,8 @@ export const promisesHuman = (text: string) => /\b(um|uma) atendente\b|\ba equip
 
 /** Agradecimento ou "ok" no fim da conversa: no modo autônomo a IA responde com cortesia em vez do menu de assuntos. */
 const THANKS = /^(muito\s+)?(obrigad[oa]|obg|brigad[oa]|valeu|vlw|agrade[cç]o)\b[^?]{0,40}$/i;
-const ACK = /^(ok|okay|blz|beleza|certo|entendi|show|perfeito|t[aá] bom|tudo bem|combinado|sim|isso|pode ser|ta|tá)[!.\s]*$/i;
+// "ta blz", "ok obrigada", "certo, beleza": até três palavras de concordância juntas (01/12: "ta blz" ganhou "não entendi").
+const ACK = /^(?:(?:ok|okay|blz|beleza|certo|entendi|show|perfeito|t[aá] bom|t[aá] certo|tudo bem|tudo certo|combinado|sim|isso|pode ser|ta|tá|joia|jóia|obrigad[oa]|obg|valeu|vlw)[!.,\s]*){1,3}$/i;
 /** Depois de a IA fechar o assunto, "ok" e "obrigado" são despedida, não resposta a uma pergunta. */
 export const isFarewell = (text: string) => THANKS.test(text.trim()) || ACK.test(text.trim());
 /**
@@ -264,7 +265,7 @@ export interface TriageHooks {
   footer(context?: { clarifying?: boolean; handoff?: boolean; request?: string; serviceOrder?: { id: string; existing?: boolean } | { needsCpf: true } | { chooseFrom: Array<{ contractId: string; label: string }> } }): string | undefined;
   /** Modo autônomo: o assunto do atendimento, se o cliente é identificado e o que o sistema sabe (diagnóstico, pedido já feito). */
   /** `offHours`: fora do horário a IA atende sozinha (ver `OFF_HOURS` em `agent-playbook-shared.ts`). */
-  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; offHours?: boolean; protocol?: string | null; resumesAt?: string };
+  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; selfServiceDone?: boolean; offHours?: boolean; protocol?: string | null; resumesAt?: string };
   /** Modo autônomo: a IA resolveu o assunto — fecha o atendimento, para a próxima fala abrir outro em vez de continuar um já encerrado. */
   closeTicket?(): Promise<void>;
   /** Modo autônomo: grava o pedido que a IA deixou pronto para a equipe. */
@@ -567,7 +568,8 @@ export async function processChannelMessage(
   // Modo autônomo: "obrigado" e "ok" ganham cortesia, não o menu de assuntos.
   // Só agradecimento: "ok"/"sim" no meio da triagem é resposta a uma pergunta da IA, e quem tem o contexto é o modelo.
   // Com o pedido já registrado, "ok" também é despedida: sem isso o modelo recebia o "ok" e repetia a ficha inteira.
-  const registered = !!options.triage?.context?.().registered;
+  // Segunda via já entregue (titular confirmado, fatura e PIX enviados): "ta blz" é despedida, como depois do pedido registrado.
+  const registered = !!options.triage?.context?.().registered || !!options.triage?.context?.().selfServiceDone;
   const courtesy = !menuIntent && agentMode(options) && (THANKS.test(input.text.trim()) || (registered && isFarewell(input.text))) ? courtesyReply(input.text) ?? "Combinado! Se precisar de mais alguma coisa, é só me chamar." : undefined;
   if (courtesy) {
     return triageTurn(repository, input, metrics, options, { text: courtesy, status: AUTO_REPLIED_STATUS, intent: "general_information", label: "Resposta de cortesia", handoff: false, keepInQueue: registered }, { intent: "general_information", confidence: 1, source: "flow" });
@@ -831,8 +833,9 @@ async function doubtBotTurn(
     // Fala de liberação sem pedido claro ("mas pagando hoje já libera?"): pergunta direto. Sem falar disso ("sim" a outra
     // pergunta, mudança de assunto, recusa): o modelo inventou a ação, e a pergunta é aberta.
     const current = normalizedActionText(input.text);
-    const aboutUnlock = /liber|desbloq|confianca/.test(current) && !/\b(?:nao|nem)\b|como funciona|o que significa|esquece|desisti/.test(current);
-    return currentTurnClarification(repository, input, metrics, options, aboutUnlock ? TRUST_CONFIRM_QUESTION : "Só para confirmar: o que você precisa agora?");
+    // "Liga a internet aí que amanhã eu pago" (01/12) também é pedido de liberação.
+    const aboutUnlock = /liber|desbloq|confianca|\b(?:liga|ligar|religa|religar|volta|voltar) (?:a |minha |a minha )?(?:internet|net|conexao)\b/.test(current) && !/\b(?:nao|nem)\b|como funciona|o que significa|esquece|desisti/.test(current);
+    return currentTurnClarification(repository, input, metrics, options, aboutUnlock ? TRUST_CONFIRM_QUESTION : "Me conta só pra eu entender direitinho: o que você precisa agora? 😊");
   }
   const already = !trustAction && !!bot.agent && result.state === "request_complete" && !!options.triage?.context?.().registered;
   // Pedido técnico: o cliente quer saber quando vem o técnico ("vai vim amanhã de manhã?", 27/11) — a data não é da IA,
