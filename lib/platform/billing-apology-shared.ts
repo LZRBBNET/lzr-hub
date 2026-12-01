@@ -16,9 +16,11 @@ export function apologyText(input: { firstName?: string | null; cityName?: strin
   const hello = input.firstName ? `Oi, ${input.firstName}! Aqui é da BB NET 😊` : "Oi! Aqui é da BB NET 😊";
   // Só para quem pagou de fato: a fatura do aviso já não está em aberto no IXC. Quem ainda deve não ouve "validado".
   const paid = input.paid ? " Se você já fez o pagamento, pode ficar tranquilo(a): ele já foi validado." : "";
+  // A lista da BBNET (26/11) tem o WhatsApp de cada loja, sem nome de atendente: o cartão é da loja da cidade.
+  // Cidade sem loja (Areia Branca, Itabaiana…): a equipe continua por este número, e a conversa fica na fila dela.
   const contact = input.attendant
-    ? ` Para qualquer assunto, fale direto com a nossa atendente${input.cityName ? ` de ${input.cityName}` : ""}, a ${input.attendant.attendantName}: o contato dela vai logo abaixo 💚`
-    : " Para qualquer assunto, fale com a loja da BB NET da sua cidade 💚";
+    ? ` Para qualquer assunto, fale direto com a nossa loja de ${input.attendant.cityName} pelo WhatsApp: o contato vai logo abaixo 💚`
+    : " Para qualquer assunto, nossa equipe continua te atendendo por aqui 💚";
   return `${hello} A mensagem que você recebeu sobre a fatura foi enviada durante um teste da nossa empresa com a assistente virtual, e pedimos desculpas pelo incômodo.${paid}${contact}`;
 }
 

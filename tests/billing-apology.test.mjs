@@ -4,11 +4,11 @@ import { apologyText, validateAttendants } from "../lib/platform/billing-apology
 import { MemoryBillingApologyRepository, notifyRedirect } from "../lib/platform/billing-apology-service.ts";
 import { sendContactCard } from "../lib/integrations/meta/cloud-client.ts";
 
-const ATENDENTE = { cityName: "Campo do Brito", attendantName: "Fulana", phone: "5579999990001" };
+const ATENDENTE = { cityName: "Campo do Brito", attendantName: "BB NET Campo do Brito", phone: "5579981324955" };
 
 test("texto aprovado: teste da empresa, desculpas e a atendente da cidade", () => {
   const text = apologyText({ firstName: "Maria", cityName: "Campo do Brito", attendant: ATENDENTE, paid: false });
-  assert.equal(text, "Oi, Maria! Aqui é da BB NET 😊 A mensagem que você recebeu sobre a fatura foi enviada durante um teste da nossa empresa com a assistente virtual, e pedimos desculpas pelo incômodo. Para qualquer assunto, fale direto com a nossa atendente de Campo do Brito, a Fulana: o contato dela vai logo abaixo 💚");
+  assert.equal(text, "Oi, Maria! Aqui é da BB NET 😊 A mensagem que você recebeu sobre a fatura foi enviada durante um teste da nossa empresa com a assistente virtual, e pedimos desculpas pelo incômodo. Para qualquer assunto, fale direto com a nossa loja de Campo do Brito pelo WhatsApp: o contato vai logo abaixo 💚");
 });
 
 test("'já foi validado' só para quem pagou", () => {
@@ -16,8 +16,8 @@ test("'já foi validado' só para quem pagou", () => {
   assert.doesNotMatch(apologyText({ firstName: "Maria", attendant: ATENDENTE, cityName: "Campo do Brito", paid: false }), /validado/);
 });
 
-test("cidade sem atendente: manda à loja da cidade, sem cartão", () => {
-  assert.match(apologyText({ firstName: null, cityName: "Itabaiana", paid: false }), /fale com a loja da BB NET da sua cidade/);
+test("cidade sem loja: a equipe continua por aqui, sem cartão", () => {
+  assert.match(apologyText({ firstName: null, cityName: "Itabaiana", paid: false }), /nossa equipe continua te atendendo por aqui/);
 });
 
 test("lista de atendentes: WhatsApp com DDD, cidade sem repetir", () => {
@@ -53,7 +53,7 @@ test("o aviso sai uma vez: texto, cartão, conversa gravada, e o número fica se
   assert.deepEqual(result, { sent: true, card: true });
   assert.match(textos[0], /Oi, Maria!/);
   assert.match(textos[0], /já foi validado/, "a fatura 77 não está mais em aberto");
-  assert.equal(cartoes[0].attendantName, "Fulana");
+  assert.equal(cartoes[0].cityName, "Campo do Brito");
   assert.equal(gravados.length, 2);
   assert.ok(repository.rows[0].notifiedAt);
   assert.equal(repository.rows[0].until, "2026-12-08T20:00:00.000Z");
@@ -71,5 +71,5 @@ test("IXC fora: não afirma que o pagamento foi validado", async () => {
     sendCard: async () => ({ ok: true, messageId: "x" }), record: async () => {},
   }, repository.rows[0], "5579988887777");
   assert.doesNotMatch(textos[0], /validado/);
-  assert.match(textos[0], /loja da BB NET da sua cidade/);
+  assert.match(textos[0], /continua te atendendo por aqui/);
 });
