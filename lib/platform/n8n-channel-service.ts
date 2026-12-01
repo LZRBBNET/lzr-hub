@@ -265,7 +265,7 @@ export interface TriageHooks {
   footer(context?: { clarifying?: boolean; handoff?: boolean; request?: string; serviceOrder?: { id: string; existing?: boolean } | { needsCpf: true } | { chooseFrom: Array<{ contractId: string; label: string }> } }): string | undefined;
   /** Modo autônomo: o assunto do atendimento, se o cliente é identificado e o que o sistema sabe (diagnóstico, pedido já feito). */
   /** `offHours`: fora do horário a IA atende sozinha (ver `OFF_HOURS` em `agent-playbook-shared.ts`). */
-  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; selfServiceDone?: boolean; signal?: "missing" | "reaching"; offHours?: boolean; protocol?: string | null; resumesAt?: string };
+  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; selfServiceDone?: boolean; signal?: "missing" | "reaching"; openedAt?: string; offHours?: boolean; protocol?: string | null; resumesAt?: string };
   /** Modo autônomo: a IA resolveu o assunto — fecha o atendimento, para a próxima fala abrir outro em vez de continuar um já encerrado. */
   closeTicket?(): Promise<void>;
   /** Modo autônomo: grava o pedido que a IA deixou pronto para a equipe. */
@@ -681,6 +681,13 @@ ${footer}` : opened;
 
 const normalizedActionText = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
 
+/** As falas desde a abertura do atendimento. Sem data de abertura (ou fala sem carimbo), só as 6 últimas. */
+function currentTicketRows(rows: ChannelMessageRow[], openedAt?: string): ChannelMessageRow[] {
+  const since = openedAt ? Date.parse(openedAt) - 5_000 : NaN;
+  if (!Number.isFinite(since)) return rows.slice(-6);
+  return rows.filter((row) => !row.createdAt || Date.parse(row.createdAt) >= since);
+}
+
 /** Fala que é de problema técnico ou pedido de visita, mesmo quando o classificador pôs outro assunto (o do David ficou "fora de escopo"). */
 const TECHNICAL_TALK = /\b(?:sem (?:internet|net|sinal|conexao)|(?:tudo )?sem funcionar|nao (?:funciona|esta funcionando|ta funcionando|pega)|caiu|tecnico|visita|venha aqui|vir aqui|vem aqui|manda(?:r)? alguem|fio|roteador|caixinha|luz(?:inha)? vermelha|lenta|wi-?fi)\b/;
 const lastCustomerTexts = (rows: ChannelMessageRow[], count: number) => rows.filter((row) => row.role === "customer").slice(-count).map((row) => row.content);
@@ -857,13 +864,16 @@ async function doubtBotTurn(
   // do Vinícius (01/12): nunca repetir, e já gerar a OS. O pedido fecha com o que se sabe; o que falta vira "não sei".
   let requestIntent = classified.intent;
   if (!trustAction && !!bot.agent && result.state === "ongoing" && !already && !options.triage?.context?.().registered) {
-    const rows = agentInput?.rows ?? [];
     const context = options.triage?.context?.();
+    // Só as falas DESTE atendimento (teste de 01/12: um "manhã ou tarde?" de 27/11 no mesmo número fechou o pedido na
+    // hora, e a ficha da OS levou áudios de 30/11 como relato).
+    const rows = currentTicketRows(agentInput?.rows ?? [], context?.openedAt);
     const technicalTalk = technical || TECHNICAL_TALK.test(normalizedActionText([input.text, ...lastCustomerTexts(rows, 4)].join(" ")));
     const topic = (technical ? (context?.topic ?? classified.intent) : "technical_visit") as Intent;
     const irritated = technicalTalk && customerIrritated(input.text, rows);
     // Sem sinal na casa e a IA já perguntou o período: a resposta fecha o pedido, sem mais perguntas (a OS sai).
-    const periodAsked = rows.some((row) => row.role === "agent" && /manh[aã] ou tarde/i.test(row.content));
+    const lastAgent = [...rows].reverse().find((row) => row.role === "agent");
+    const periodAsked = !!lastAgent && /manh[aã] ou tarde/i.test(lastAgent.content);
     if (technical && context?.signal === "missing" && periodAsked) {
       requestIntent = topic;
       result = { ...result, state: "request_complete", text: "Combinado!", summary: noSignalSummary(input.text, rows) };

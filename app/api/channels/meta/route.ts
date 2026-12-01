@@ -314,7 +314,9 @@ export async function POST(request: Request) {
       offHours: offHours && botSpeaks,
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.
       agent: !!agentConfig,
-      internalDiagnosisOnly: true,
+      // O diagnóstico do IXC vai para a IA (Vinícius, 01/12: "analise por completo tudo sobre o cliente no IXC"). Desde
+      // 20/11 ele ficava só no painel do atendente (`internalDiagnosisOnly`): a IA consultava e não podia usar o que viu.
+      internalDiagnosisOnly: false,
       // Não habilita outra faixa nem altera as travas de entrega existentes.
       verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTrustMessage &&
         process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true",

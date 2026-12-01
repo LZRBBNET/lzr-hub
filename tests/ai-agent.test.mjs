@@ -824,3 +824,25 @@ test("ordem técnica existente: informa apenas a confirmada, sem prometer uma se
   assert.match(textos()[0], /Não abri outra/);
   assert.doesNotMatch(textos()[0], /vai ao endereço/);
 });
+
+// Teste do Vinícius (01/12, número de teste): um "manhã ou tarde?" de 27/11 no mesmo número fechou o pedido na hora
+// ("Combinado!") e a ficha da OS levou áudios de 30/11 como relato. Só as falas do atendimento atual contam.
+test("conversa antiga no mesmo número não fecha o pedido nem entra na ficha da OS", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "302134", detail: "ok" }; };
+  const { receber, textos, channel } = await montar({ lookup: async () => ({ id: "21857" }), diagnose: semSinal, serviceOrder,
+    n8n: async () => ({ answer: "Entendi. Como estão as luzinhas da caixinha?", state: "ongoing" }) });
+  const antigo = "2026-11-27T18:42:57.000Z";
+  channel.messageStore.push(
+    { role: "agent", content: "Tudo bem. Qual é o melhor período para a visita: manhã ou tarde?", createdAt: antigo, channel: CHANNEL_NAME, externalConversationId: CLIENTE, sentBy: "ia-agente" },
+    { role: "customer", content: "eu queria saber pra botar internet com radiador", createdAt: "2026-11-30T12:21:29.000Z", channel: CHANNEL_NAME, externalConversationId: CLIENTE },
+  );
+  await receber("Oi");
+  await receber("Minha internet não funciona");
+  assert.equal(pedidos.length, 0, "não abre OS sem perguntar o período deste atendimento");
+  assert.match(textos().at(-1), /sinal da internet não está chegando na sua casa/);
+  await receber("de tarde");
+  assert.equal(pedidos.length, 1);
+  assert.match(pedidos[0].summary, /Melhor período: tarde/);
+  assert.doesNotMatch(pedidos[0].summary, /radiador/);
+});
