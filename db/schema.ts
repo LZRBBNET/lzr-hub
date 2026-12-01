@@ -686,3 +686,32 @@ export const technicianRouteState = pgTable("technician_route_state", {
   lastTechnicianId: text("last_technician_id").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [primaryKey({ columns: [table.cityId, table.vehicle] })]);
+
+/**
+ * Atendente da loja de cada cidade: nome e WhatsApp, para o cartão de contato que a IA manda. Mora no banco, não no
+ * código (o repositório é público e aqui há nome e telefone de funcionário). A cidade é o nome como o IXC devolve.
+ */
+export const storeAttendants = pgTable("store_attendants", {
+  cityName: text("city_name").primaryKey(),
+  attendantName: text("attendant_name").notNull(),
+  phone: text("phone").notNull(),
+  updatedBy: text("updated_by"),
+  ...auditColumns,
+});
+
+/**
+ * Números que a IA não atende por um tempo e manda falar com a atendente da cidade (01/12: quem recebeu a cobrança
+ * indevida). `notifiedAt` = já recebeu o aviso com o cartão; até `until`, as falas ficam guardadas sem resposta.
+ */
+export const aiRedirects = pgTable("ai_redirects", {
+  phone: text("phone").primaryKey(),
+  customerId: text("customer_id").notNull(),
+  cityName: text("city_name"),
+  firstName: text("first_name"),
+  /** As faturas dos avisos que esse número recebeu: o texto tranquiliza quem já pagou todas (conferido no IXC na hora). */
+  invoiceIds: text("invoice_ids").notNull().default(""),
+  reason: text("reason").notNull(),
+  until: text("until").notNull(),
+  notifiedAt: text("notified_at"),
+  ...auditColumns,
+});
