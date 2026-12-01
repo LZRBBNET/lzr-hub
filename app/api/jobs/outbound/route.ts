@@ -3,7 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { getDb } from "@/db";
 import { getIxcRuntime } from "@/lib/integrations/ixc/runtime";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
-import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
+import { DbCursorStore, DbOutboundRepository, SURVEY_UNTIL_HOURS, runAfterServiceSurvey, runBillingReminders, runBirthdayMessages, runNetworkNotices, runWelcomeMessages } from "@/lib/platform/outbound-service";
 import { TEMPLATES, TEMPLATE_LANGUAGE, canonicalPhone, parseOnlyTo, type TemplateKey } from "@/lib/platform/outbound-shared";
 import { DbTicketRepository } from "@/lib/platform/triage-service";
 import { CHANNEL_NAME, D1ChannelRepository } from "@/lib/platform/n8n-channel-service";
@@ -31,6 +31,7 @@ const JOBS = {
   network: { flag: "FEATURE_NETWORK_NOTICES", label: "avisos de rede" },
   welcome: { flag: "FEATURE_WELCOME_MESSAGES", label: "boas-vindas" },
   survey: { flag: "FEATURE_AFTER_SERVICE_SURVEY", label: "pesquisa pós-atendimento" },
+  birthday: { flag: "FEATURE_BIRTHDAY_MESSAGES", label: "aniversário" },
 } as const;
 type Job = keyof typeof JOBS;
 
@@ -132,6 +133,7 @@ export async function POST(request: Request) {
     const report = job === "billing" ? await runBillingReminders(options)
       : job === "network" ? await runNetworkNotices({ ...options, incidents: await new DbIncidentsRepository(db).list(50) })
       : job === "welcome" ? await runWelcomeMessages({ ...options, provider, cursor: new DbCursorStore(db, "welcome") })
+      : job === "birthday" ? await runBirthdayMessages({ ...options, provider })
       : await surveyRun(db, options);
     if (!dryRun) {
       await logUnauthenticatedAction({

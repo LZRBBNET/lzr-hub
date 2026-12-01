@@ -113,6 +113,7 @@ Flags relevantes:
 | `FEATURE_NETWORK_NOTICES` | **Avisos de rede** aos clientes do bairro: massiva, normalização e manutenção programada | desligada |
 | `FEATURE_WELCOME_MESSAGES` | **Boas-vindas** (modelo `bbnet_boas_vindas_cadastro_v1`) a cada cadastro novo do IXC — pelo funil ou direto no IXC | **ligada** em 30/11, com a trava `OUTBOUND_ONLY_TO` (só números de teste) |
 | `FEATURE_AFTER_SERVICE_SURVEY` | **Pesquisa pós-atendimento** (modelo `bbnet_pos_atendimento_v1`) 45 min depois de resolver | **ligada** em 30/11, com a trava `OUTBOUND_ONLY_TO` |
+| `FEATURE_BIRTHDAY_MESSAGES` | **Feliz aniversário** (modelo `bbnet_aniversario_v1`, categoria **MARKETING** — a Meta não aceita parabéns como Utilidade) no dia, para cliente ativo com celular, uma vez por ano; ~50 por dia. Relógio às 09h10, reserva às 14h10 (`runBirthdayMessages`, `listCustomersBornOn` pela `data_nascimento` do IXC) | desligada |
 | `FEATURE_QUEUES` | Filas reais (Redis/BullMQ) | desligada |
 | `FEATURE_IXC_WRITE` | Escrita no ERP — as 4 operações do catálogo (segunda via, OS, renegociação, cadastro de cliente) | **ligada** |
 | `FEATURE_IXC_FULL_BASE` | Leitura da **base inteira** do IXC, não só da allowlist | **ligada** |

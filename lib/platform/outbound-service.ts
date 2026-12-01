@@ -309,6 +309,30 @@ export async function runWelcomeMessages(options: OutboundRunOptions & { provide
   return report;
 }
 
+export interface BirthdayProvider {
+  listCustomersBornOn(monthDay: string, page: number, pageSize: number, correlationId: string): Promise<{ items: IxcCustomerContactDto[]; total: number }>;
+}
+
+/**
+ * Feliz aniversário no dia, para cliente ativo com celular. Uma vez por ano por cliente (`birthday`, referência = o ano):
+ * rodada repetida no mesmo dia não manda de novo. Lê o IXC por página de 500 (~50 aniversariantes por dia).
+ */
+export async function runBirthdayMessages(options: OutboundRunOptions & { provider: OutboundProvider & BirthdayProvider }): Promise<OutboundReport> {
+  const at = (options.now ?? (() => new Date()))();
+  const report: OutboundReport = { job: "birthday", dryRun: options.dryRun, stages: {}, sent: 0 };
+  const budget = await budgetFor(options, report, at);
+  if (!budget) return report;
+  const today = brasiliaDate(at);
+  const year = today.slice(0, 4);
+  for (let page = 1; page <= 10; page++) {
+    const { items, total } = await options.provider.listCustomersBornOn(today.slice(5), page, 500, options.correlationId);
+    const deliveries = items.map((contact): Delivery => ({ kind: "birthday", refId: year, contact, template: "birthday", params: [firstName(contact.name)] }));
+    if (!await deliverAll(options, report, "birthday", deliveries, budget)) { report.stoppedBy ??= "max_per_run"; return report; }
+    if (items.length < 500 || page * 500 >= total) break;
+  }
+  return report;
+}
+
 export interface WelcomeProvider {
   listCustomersCreatedAfter(lastId: number, pageSize: number, correlationId: string): Promise<Array<IxcCustomerContactDto & { createdAt: string }>>;
   latestCustomerId(correlationId: string): Promise<number | null>;

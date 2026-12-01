@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   BILLING_STAGES, TEMPLATES, canonicalPhone, firstName, isOptIn, isOptOut, parseOnlyTo, templatePayload, whatsappNumber,
 } from "../lib/platform/outbound-shared.ts";
-import { MemoryCursorStore, MemoryOutboundRepository, renderTemplate, runAfterServiceSurvey, runBillingReminders, runNetworkNotices, runWelcomeMessages } from "../lib/platform/outbound-service.ts";
+import { MemoryCursorStore, MemoryOutboundRepository, renderTemplate, runAfterServiceSurvey, runBillingReminders, runBirthdayMessages, runNetworkNotices, runWelcomeMessages } from "../lib/platform/outbound-service.ts";
 
 /** Cobrança e avisos de rede que a BBNET manda primeiro, por modelo aprovado da Meta. */
 
@@ -17,7 +17,7 @@ test("modelos: corpo não começa nem termina com variável, exemplo para cada u
     assert.doesNotMatch(template.body.trim(), /^\{\{|\}\}$/, `${template.name}: a Meta recusa variável na ponta`);
     assert.match(template.name, /^[a-z0-9_]+$/, "nome aceito pela Meta");
     const payload = templatePayload(template);
-    assert.equal(payload.category, "UTILITY");
+    assert.equal(payload.category, template.name === "bbnet_aniversario_v1" ? "MARKETING" : "UTILITY", template.name);
     if (template.optOutFooter === false) assert.ok(!payload.components.some((part) => part.type === "FOOTER"), `${template.name}: só o corpo`);
     else assert.equal(payload.components[1].text, "Para não receber estes avisos, responda SAIR");
   }
@@ -234,4 +234,21 @@ test("boas-vindas com trava de teste: o ponto não passa por quem a trava barrou
   await run();
   assert.deepEqual(enviados.map((item) => item.to), [whatsappNumber(novos[1].mobile), whatsappNumber(novos[0].mobile)], "sem a trava, o barrado recebe e o de teste não repete");
   assert.equal(cursor.value, 21802);
+});
+
+test("aniversário: no dia, uma vez por ano por cliente, modelo de marketing com o primeiro nome", async () => {
+  const repository = new MemoryOutboundRepository();
+  const enviados = [];
+  const dias = [];
+  const provider = {
+    listOpenInvoicesDue: async () => ({ items: [], total: 0 }), listCustomerContacts: async () => [], listCustomersInNeighborhood: async () => ({ items: [], total: 0 }),
+    listCustomersBornOn: async (monthDay) => { dias.push(monthDay); return { items: [contato("7", { name: "ANA PAULA" })], total: 1 }; },
+  };
+  const send = async (input) => { enviados.push(input); return { ok: true, messageId: `wamid.${enviados.length}` }; };
+  const run = () => runBirthdayMessages({ provider, repository, send, dryRun: false, maxSends: 100, dailyCap: 900, correlationId: "c", now: () => DIA });
+  await run();
+  await run();
+  assert.deepEqual(dias, ["11-18", "11-18"], "dia de hoje em Brasília");
+  assert.deepEqual(enviados.map((item) => [item.name, item.bodyParams]), [["bbnet_aniversario_v1", ["Ana"]]], "a segunda rodada do dia não repete");
+  assert.equal(TEMPLATES.birthday.category, "MARKETING");
 });

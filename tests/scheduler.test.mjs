@@ -28,3 +28,8 @@ test("relógio: cobrança de hora em hora 9h–17h, segunda a sábado; auditoria
   assert.deepEqual(names("2026-12-01T10:30:00Z"), ["contracts"], "07h30");
   assert.deepEqual(names("2026-12-01T23:30:00Z"), ["network", "contracts"], "20h30");
 });
+
+test("relógio: aniversário às 09h10 e reserva às 14h10", () => {
+  assert.deepEqual(names("2026-12-01T12:10:00Z"), ["birthday"]);
+  assert.deepEqual(names("2026-12-01T17:10:00Z"), ["birthday"]);
+});
