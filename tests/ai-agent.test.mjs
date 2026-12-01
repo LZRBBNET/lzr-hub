@@ -724,3 +724,37 @@ test("'ta blz' depois da segunda via entregue é despedida, não 'não entendi' 
   assert.match(courtesyReply("ta blz"), /Combinado/);
   assert.match(courtesyReply("ok obrigada"), /Combinado|Por nada/);
 });
+
+// Regra do Vinícius (01/12): "sem net" → a IA olha o IXC na hora. Sem sinal na casa → avisa e manda a equipe técnica
+// (pergunta só o período e a OS sai). Com sinal → perguntas; sem resposta satisfatória → atendente.
+const semSinal = async () => diagnoseConnection({ logins: [{ id: "1", contractId: "9", online: false }], contracts: [{ id: "9", status: "A", internetStatus: "A", trustUnlockActive: false }], openServiceOrders: [], fiber: [{ loginId: "1", rxDbm: null, txDbm: null }] }, []);
+const comSinal = async () => diagnoseConnection({ logins: [{ id: "1", contractId: "9", online: true }], contracts: [{ id: "9", status: "A", internetStatus: "A", trustUnlockActive: false }], openServiceOrders: [], fiber: [{ loginId: "1", rxDbm: -19.5, txDbm: 2 }] }, []);
+
+test("sem internet e o IXC mostra que o sinal não chega: a IA avisa, pergunta o período e abre a OS", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "302000", detail: "ok" }; };
+  const { receber, textos, chamadasN8n } = await montar({ lookup: async () => ({ id: "21857" }), diagnose: semSinal, serviceOrder,
+    n8n: async () => ({ answer: "Como estão as luzinhas da caixinha?", state: "ongoing" }) });
+  await receber("estou sem internet");
+  assert.match(textos()[0], /sinal da internet não está chegando na sua casa/);
+  assert.match(textos()[0], /manhã ou tarde/);
+  assert.equal(chamadasN8n.length, 0, "não pergunta de luzes nem reinício");
+  await receber("de manhã");
+  assert.equal(pedidos.length, 1, "a OS sai com a resposta do período");
+  assert.match(pedidos[0].summary, /Melhor período: manhã/);
+  assert.match(textos()[1], /ordem de serviço nº 302000/);
+});
+
+test("sem internet e o IXC mostra o sinal chegando: perguntas; sem resposta satisfatória, uma atendente continua", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "302001", detail: "ok" }; };
+  const { receber, textos, chamadasN8n, ticket } = await montar({ lookup: async () => ({ id: "21857" }), diagnose: comSinal, serviceOrder,
+    n8n: async () => ({ answer: "A internet está chegando até a sua casa. Acontece em todos os aparelhos ou só em um?", state: "ongoing" }) });
+  await receber("estou sem internet");
+  assert.ok(chamadasN8n.length >= 1, "com sinal, a IA conversa");
+  assert.match(chamadasN8n[0].facts.join(" "), /Wi-Fi ou nos aparelhos/);
+  await receber("sei lá");
+  assert.equal(pedidos.length, 0, "com sinal chegando, a pergunta repetida não vira OS");
+  assert.match(textos().at(-1), /uma atendente continuar com você/);
+  assert.equal(ticket().stage, "handoff");
+});

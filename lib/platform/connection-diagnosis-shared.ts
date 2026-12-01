@@ -56,6 +56,20 @@ export interface ConnectionDiagnosis {
   signal?: FiberSignal | null;
 }
 
+/**
+ * O sinal chega na casa do cliente? Regra do Vinícius (01/12): "sem net" → a IA olha o IXC na hora. Não chega
+ * (login fora sem leitura da ONU, ONU sem leitura, ou fibra crítica) → avisa e manda a equipe técnica (OS). Chega
+ * (login no ar, ou login fora com a ONU recebendo sinal bom: o problema é o roteador) → perguntas de Wi-Fi e aparelho.
+ * `undefined` quando não dá para dizer, ou quando outra coisa explica (bloqueio, massiva, OS já aberta).
+ */
+export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined): "missing" | "reaching" | undefined {
+  if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
+  const level = diagnosis.signal?.level;
+  if (level === "critical") return "missing";
+  if (diagnosis.verdict === "offline") return !diagnosis.signal || level === "none" ? "missing" : "reaching";
+  return "reaching";
+}
+
 /** `status_internet` do contrato, como aparece no IXC. */
 export const INTERNET_STATUS: Record<string, string> = {
   A: "ativo", D: "desativado", CM: "bloqueado manualmente", CA: "bloqueado automaticamente",

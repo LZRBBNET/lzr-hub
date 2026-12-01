@@ -265,7 +265,7 @@ export interface TriageHooks {
   footer(context?: { clarifying?: boolean; handoff?: boolean; request?: string; serviceOrder?: { id: string; existing?: boolean } | { needsCpf: true } | { chooseFrom: Array<{ contractId: string; label: string }> } }): string | undefined;
   /** Modo autônomo: o assunto do atendimento, se o cliente é identificado e o que o sistema sabe (diagnóstico, pedido já feito). */
   /** `offHours`: fora do horário a IA atende sozinha (ver `OFF_HOURS` em `agent-playbook-shared.ts`). */
-  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; selfServiceDone?: boolean; offHours?: boolean; protocol?: string | null; resumesAt?: string };
+  context?(): { topic: string | null; identified: boolean; facts: string[]; registered?: boolean; selfServiceDone?: boolean; signal?: "missing" | "reaching"; offHours?: boolean; protocol?: string | null; resumesAt?: string };
   /** Modo autônomo: a IA resolveu o assunto — fecha o atendimento, para a próxima fala abrir outro em vez de continuar um já encerrado. */
   closeTicket?(): Promise<void>;
   /** Modo autônomo: grava o pedido que a IA deixou pronto para a equipe. */
@@ -712,6 +712,14 @@ export function repeatsEarlierQuestion(reply: string, rows: ChannelMessageRow[])
   });
 }
 
+/** A ficha da visita quando o IXC mostrou que o sinal não chega na casa: o período que o cliente escolheu. */
+function noSignalSummary(text: string, rows: ChannelMessageRow[]): string {
+  const said = normalizedActionText(text);
+  const period = /\bmanha\b/.test(said) && !/\btarde\b/.test(said) ? "manhã" : /\btarde\b/.test(said) && !/\bmanha\b/.test(said) ? "tarde" : "qualquer";
+  const relato = lastCustomerTexts(rows, 3).map((value) => sanitizeHandoffText(value).replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ").slice(0, 300);
+  return `Sem internet: o IXC mostra que o sinal não chega na casa do cliente (visita técnica sem perguntas de reinício).\nRelato do cliente: ${relato}\nPrecisa subir em poste ou telhado: não sei\nMelhor período: ${period}`;
+}
+
 /** A ficha do pedido fechado por irritação: o relato do cliente, sem dado pessoal, e o que falta como "não sei". */
 function irritatedSummary(text: string, rows: ChannelMessageRow[]): string {
   const relato = [...lastCustomerTexts(rows, 3), text].map((value) => sanitizeHandoffText(value).replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ").slice(0, 400);
@@ -850,10 +858,27 @@ async function doubtBotTurn(
   let requestIntent = classified.intent;
   if (!trustAction && !!bot.agent && result.state === "ongoing" && !already && !options.triage?.context?.().registered) {
     const rows = agentInput?.rows ?? [];
+    const context = options.triage?.context?.();
     const technicalTalk = technical || TECHNICAL_TALK.test(normalizedActionText([input.text, ...lastCustomerTexts(rows, 4)].join(" ")));
-    if (technicalTalk && (customerIrritated(input.text, rows) || repeatsEarlierQuestion(result.text, rows))) {
-      requestIntent = (technical ? (options.triage?.context?.().topic ?? classified.intent) : "technical_visit") as Intent;
+    const topic = (technical ? (context?.topic ?? classified.intent) : "technical_visit") as Intent;
+    const irritated = technicalTalk && customerIrritated(input.text, rows);
+    // Sem sinal na casa e a IA já perguntou o período: a resposta fecha o pedido, sem mais perguntas (a OS sai).
+    const periodAsked = rows.some((row) => row.role === "agent" && /manh[aã] ou tarde/i.test(row.content));
+    if (technical && context?.signal === "missing" && periodAsked) {
+      requestIntent = topic;
+      result = { ...result, state: "request_complete", text: "Combinado!", summary: noSignalSummary(input.text, rows) };
+    } else if (irritated) {
+      requestIntent = topic;
       result = { ...result, state: "request_complete", text: "Entendi, me desculpa pelas perguntas! Já vou deixar a visita técnica registrada pra você.", summary: irritatedSummary(input.text, rows) };
+    } else if (technicalTalk && repeatsEarlierQuestion(result.text, rows)) {
+      // Sinal chegando e as perguntas não deram resposta satisfatória (Vinícius, 01/12): passa à atendente, sem OS.
+      // Fora do horário não há atendente (a IA não repassa): o pedido fica registrado e a OS sai.
+      if (context?.signal === "reaching" && !context.offHours) {
+        result = { ...result, text: "Pra não te fazer perder tempo, vou pedir pra uma atendente continuar com você por aqui, tá bom? 😊" };
+      } else {
+        requestIntent = topic;
+        result = { ...result, state: "request_complete", text: "Pra não te fazer perder tempo, já vou deixar a visita técnica registrada pra você.", summary: irritatedSummary(input.text, rows) };
+      }
     }
   }
   const request = !trustAction && !!bot.agent && result.state === "request_complete";

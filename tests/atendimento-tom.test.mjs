@@ -108,3 +108,20 @@ test("telefone em mais de um cadastro e CPF de cadastro sem este telefone: não 
   assert.ok(!textos().some((t) => /PIXDETESTE/.test(t)));
   assert.match(textos().at(-1), /não bate com o cadastro/);
 });
+
+test("cliente que some por 1 hora fecha o protocolo; atendimento com a equipe espera", async () => {
+  const { openOrContinueTicket, IDLE_CLOSE_MS } = await import("../lib/platform/triage-service.ts");
+  const repo = new MemoryTicketRepository();
+  const t0 = Date.parse("2026-12-01T15:00:00Z");
+  const first = await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "A", now: t0 });
+  const again = await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "A", now: t0 + IDLE_CLOSE_MS - 60_000 });
+  assert.equal(again.ticket.id, first.ticket.id, "antes de 1 hora é o mesmo atendimento");
+  const later = await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "A", now: t0 + 2 * IDLE_CLOSE_MS });
+  assert.notEqual(later.ticket.id, first.ticket.id, "depois de 1 hora calado, protocolo novo");
+  assert.equal(repo.tickets.find((t) => t.id === first.ticket.id).closedReason, "inactivity");
+
+  const team = await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "B", now: t0 });
+  await repo.update(team.ticket.id, { stage: "handoff" });
+  await openOrContinueTicket(repo, { channel: CHANNEL_NAME, conversationId: "C", now: t0 + 2 * IDLE_CLOSE_MS });
+  assert.equal(repo.tickets.find((t) => t.id === team.ticket.id).status, "open", "pedido com a equipe não fecha em 1 hora");
+});
