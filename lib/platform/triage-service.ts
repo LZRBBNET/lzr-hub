@@ -1,10 +1,10 @@
 import { servicePreferences } from "../agent/service-preferences.ts";
 import { promisesPayment } from "./support-reply.ts";
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { supportTickets } from "../../db/schema.ts";
 import { REPLY_WINDOW_MS } from "./conversation-state-shared.ts";
-import { diagnoseConnection, type ConnectionDiagnosis, type DiagnosisInput } from "./connection-diagnosis-shared.ts";
+import { diagnoseConnection, signalAtHome, type ConnectionDiagnosis, type DiagnosisInput } from "./connection-diagnosis-shared.ts";
 import type { IncidentsRepository } from "./incidents-service.ts";
 import type { TriageHooks, TriageTurn } from "./n8n-channel-service.ts";
 import type { Intent } from "../agent/types.ts";
@@ -51,7 +51,16 @@ export interface TicketRepository {
   /** `undefined` = já havia um aberto (duas mensagens chegaram juntas). */
   create(row: Omit<TicketRow, "protocol">): Promise<{ seq: number } | undefined>;
   update(id: string, patch: TicketPatch): Promise<void>;
+  /** Fecha por inatividade os atendimentos parados desde antes de `beforeIso` (menos os que estão com a equipe). */
+  closeIdle?(beforeIso: string, nowIso: string): Promise<number>;
 }
+
+/**
+ * Cliente que some por 1 hora encerra o atendimento (Vinícius, 01/12: "se o cliente demorar 1 hora a responder, fechar
+ * o protocolo"). A fala seguinte abre outro, com protocolo novo. Fica de fora o atendimento com a equipe (`handoff`:
+ * pedido registrado, OS aberta, prometido a uma atendente) — esse espera a equipe, e fecha pela janela de 24 horas.
+ */
+export const IDLE_CLOSE_MS = 60 * 60_000;
 
 const iso = (at: number) => new Date(at).toISOString();
 
@@ -65,8 +74,12 @@ export async function openOrContinueTicket(
   input: { channel: string; conversationId: string; now?: number },
 ): Promise<{ ticket: TicketRow; created: boolean }> {
   const at = input.now ?? Date.now();
+  // Varredura barata a cada fala que chega: fecha os outros atendimentos parados há 1 hora, para a tela não mostrar
+  // como abertos os de quem sumiu. Falha aqui não atrapalha o atendimento de agora.
+  await repository.closeIdle?.(iso(at - IDLE_CLOSE_MS), iso(at)).catch(() => 0);
   let open = await repository.findOpen(input.channel, input.conversationId);
-  if (open && at - Date.parse(open.lastCustomerAt) > REPLY_WINDOW_MS) {
+  const silent = open ? at - Date.parse(open.lastCustomerAt) : 0;
+  if (open && (silent > REPLY_WINDOW_MS || (open.stage !== "handoff" && silent > IDLE_CLOSE_MS))) {
     await repository.update(open.id, { status: "closed", closedAt: iso(at), closedReason: "inactivity" });
     open = undefined;
   }
@@ -464,6 +477,8 @@ export type ServiceOrderReply = { id: string; existing?: boolean } | { needsCpf:
 export function contractChoiceText(options: Array<{ label: string }>): string {
   return `Vi que você tem mais de um endereço com a BBNET 😊 Em qual deles está o problema? Me responde com o número:\n${options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`;
 }
+/** O IXC mostra que o sinal não chega na casa: a visita é certa, falta só o período. */
+export const NO_SIGNAL_VISIT_TEXT = "Dei uma olhada aqui no sistema e vi que o sinal da internet não está chegando na sua casa, então não adianta mexer no aparelho: vou mandar a nossa equipe técnica 🙌 Pra visita, qual o melhor período pra você: manhã ou tarde?";
 export const SERVICE_ORDER_CPF_TEXT = "Pra eu abrir a ordem de serviço no cadastro certinho, me passa o CPF (ou CNPJ) do titular do contrato? Pode ser com ou sem pontos.";
 
 /**
@@ -631,6 +646,10 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       if (mode.internalDiagnosisOnly) return undefined;
       // Modo autônomo: conexão ativa ou fora sem causa conhecida não encerra a conversa — a IA usa
       // o diagnóstico (sinal da fibra, login, luzes) para conduzir o suporte.
+      // Sem sinal chegando na casa (Vinícius, 01/12): não adianta mexer no aparelho — a IA já avisa que manda a equipe
+      // técnica e pergunta só o período da visita; com a resposta, o pedido fecha e a OS sai (`n8n-channel-service`).
+      if (mode.agent && diagnosis.verdict === "offline" && signalAtHome(diagnosis) === "missing")
+        return { text: NO_SIGNAL_VISIT_TEXT, status: "waiting_customer", intent: classified.intent, label: "Sem sinal na casa: visita técnica" };
       if (mode.agent && !(diagnosis.verdict === "blocked" || diagnosis.incident || diagnosis.openServiceOrderId)) return undefined;
       const canAskCpf = !!invoice && ticket.identification === "identified" && !!ticket.ixcCustomerId;
       const reply = diagnosisReply(diagnosis, canAskCpf);
@@ -655,7 +674,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     context: () => {
       const facts = !mode.internalDiagnosisOnly && diagnosisNow ? [...diagnosisNow.facts, `Leitura do sistema: ${diagnosisNow.next}`] : [];
       if (intakeNow && !mode.internalDiagnosisOnly) facts.push(`Pedido já registrado neste atendimento (${intakeNow.intent}): ${intakeNow.summary}`);
-      return { topic: ticket.intent, identified: ticket.identification === "identified" && !!ticket.ixcCustomerId, facts, registered: !!intakeNow, selfServiceDone: ticket.selfService?.step === "verified", offHours: !!mode.offHours, protocol: ticket.protocol, resumesAt: nextOpeningText(at()) };
+      return { topic: ticket.intent, identified: ticket.identification === "identified" && !!ticket.ixcCustomerId, facts, registered: !!intakeNow, selfServiceDone: ticket.selfService?.step === "verified", signal: signalAtHome(diagnosisNow), offHours: !!mode.offHours, protocol: ticket.protocol, resumesAt: nextOpeningText(at()) };
     },
     closeTicket: async () => {
       await repository.update(ticket.id, { status: "closed", closedAt: at().toISOString(), closedReason: "resolved" });
@@ -814,6 +833,13 @@ export class DbTicketRepository implements TicketRepository {
   async update(id: string, patch: TicketPatch) {
     await this.db.update(supportTickets).set(patch).where(eq(supportTickets.id, id));
   }
+
+  async closeIdle(beforeIso: string, nowIso: string) {
+    const rows: Array<{ id: string }> = await this.db.update(supportTickets).set({ status: "closed", closedAt: nowIso, closedReason: "inactivity" })
+      .where(and(eq(supportTickets.status, "open"), ne(supportTickets.stage, "handoff"), lt(supportTickets.lastCustomerAt, beforeIso)))
+      .returning({ id: supportTickets.id });
+    return rows.length;
+  }
 }
 
 export class MemoryTicketRepository implements TicketRepository {
@@ -828,6 +854,11 @@ export class MemoryTicketRepository implements TicketRepository {
   }
   async latest(channel: string, conversationId: string) {
     return [...this.tickets].reverse().find((t) => t.channel === channel && t.conversationId === conversationId);
+  }
+  async closeIdle(beforeIso: string, nowIso: string) {
+    const idle = this.tickets.filter((t) => t.status === "open" && t.stage !== "handoff" && t.lastCustomerAt < beforeIso);
+    for (const t of idle) Object.assign(t, { status: "closed", closedAt: nowIso, closedReason: "inactivity" });
+    return idle.length;
   }
   async openMany(conversationIds: string[]) {
     return new Map(this.tickets.filter((t) => t.status === "open" && conversationIds.includes(t.conversationId)).map((t) => [`${t.channel}:${t.conversationId}`, t]));
