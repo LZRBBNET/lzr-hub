@@ -17,6 +17,7 @@ import { REDIRECT_DAYS, validateAttendants } from "@/lib/platform/billing-apolog
  */
 const COBRANCA_DE = "2026-12-01T03:00:00.000Z";
 const COBRANCA_ATE = "2026-12-02T03:00:00.000Z";
+const COBRANCA_PRIMEIRA = "2026-12-01T14:59:00.000Z";
 const DAY = 86_400_000;
 
 export async function GET(request: Request) {
@@ -80,7 +81,9 @@ export async function POST(request: Request) {
       const at = Math.max(0, ...history.filter((m) => m.role === "customer" && m.createdAt).map((m) => Date.parse(m.createdAt as string)));
       if (at > last) { last = at; conversation = id; }
     }
-    if (!conversation || now - last > DAY - 10 * 60_000) continue;
+    // Só quem respondeu depois da cobrança (Vinícius: "só para aqueles que responderem a mensagem da cobrança"): a
+    // primeira saiu às 12h de Brasília. E dentro da janela de 24 horas, com folga de 10 minutos.
+    if (!conversation || last < Date.parse(COBRANCA_PRIMEIRA) || now - last > DAY - 10 * 60_000) continue;
     report.inWindow++;
     if (report.dryRun) continue;
     const result = await notifyRedirect({
