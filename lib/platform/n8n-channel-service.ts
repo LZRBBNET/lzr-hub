@@ -113,6 +113,8 @@ export interface ChannelOptions {
    * atendimento aberto. Resposta de cortesia a ela ganha cortesia, sem atendimento e sem protocolo.
    */
   afterDispatch?: string;
+  /** Depois das boas-vindas a IA já respondeu uma pergunta (com o aviso da OS): as próximas falas ficam para a equipe, sem resposta. */
+  afterDispatchAnswered?: boolean;
   /** Injected clock for deterministic local courtesy; no session reset. */
   now?: number;
   /** Respostas aprovadas editadas por quem administra; o que falta cai no padrão do código. */
@@ -203,6 +205,14 @@ const DISPATCH_COURTESY: Record<string, string> = {
   birthday: "Nós que agradecemos! Aproveite muito o seu dia. Se precisar de alguma coisa, é só chamar por aqui.",
   afterService: "Que bom! Obrigado pela resposta. Se precisar de alguma coisa, é só chamar por aqui.",
 };
+/**
+ * Cliente novo que responde às boas-vindas com uma pergunta (Vinícius, 01/12/2026): a IA responde o que ele perguntou e
+ * termina dizendo que a OS da instalação está anotada — uma vez. Depois disso ela para de responder, e nada abre protocolo:
+ * a conversa fica na fila para a equipe. O texto não promete data: quem marca a visita é a equipe.
+ */
+export const WELCOME_OS_FOOTER = "Sua ordem de serviço já está anotada, e logo mais um técnico chega para realizá-la.";
+const WELCOME_TASK = "Quem escreve é um cliente NOVO da BBNET: o cadastro acabou de ser feito e ele recebeu a mensagem de boas-vindas; a instalação já está com a equipe. Responda só o que ele perguntou, em no máximo duas frases curtas, pela base de conhecimento e pelo que ele já disse na conversa. Não peça CPF nem outros dados, não abra pedido, não prometa atendente, não diga data nem horário da visita. Se a base não responder, diga apenas que a equipe confirma. Não fale da ordem de serviço: o sistema acrescenta isso no fim.";
+
 export const dispatchCourtesy = (kind: string) => DISPATCH_COURTESY[kind] ?? "Combinado! Se precisar de alguma coisa, é só chamar por aqui.";
 
 export function courtesyReply(text: string): string | undefined {
@@ -519,6 +529,11 @@ export async function processChannelMessage(
   if (options.afterDispatch && agentMode(options) && isCourtesyAfterDispatch(input.text)) {
     return triageTurn(repository, input, metrics, options, { text: dispatchCourtesy(options.afterDispatch), status: AUTO_REPLIED_STATUS, intent: "general_information", label: "Resposta de cortesia a mensagem enviada pela BBNET", handoff: false }, { intent: "general_information", confidence: 1, source: "flow" });
   }
+  // Pergunta depois das boas-vindas: uma resposta com o aviso da OS; depois, silêncio (a equipe vê na fila). Sem protocolo.
+  if (options.afterDispatch === "welcome" && agentMode(options)) {
+    if (options.afterDispatchAnswered) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined });
+    return welcomeQuestionTurn(repository, input, metrics, options, historyRows);
+  }
 
   // O assunto escolhido no menu da triagem dispensa o classificador: o cliente disse.
   const menuIntent = options.triage?.menuChoice(input.text);
@@ -684,6 +699,25 @@ async function holdActionTurn(repository: ChannelRepository, input: ChannelMessa
   }]);
   await repository.saveIdempotency(input.idempotencyKey, CHANNEL_NAME, input.externalConversationId, response);
   return response;
+}
+
+async function welcomeQuestionTurn(repository: ChannelRepository, input: ChannelMessageInput, metrics: SupportMetricsRepository | undefined, options: ChannelOptions, rows: ChannelMessageRow[]): Promise<ChannelResponse> {
+  let answer = "";
+  try {
+    const result = await options.doubtBot?.answer({ question: input.text, intent: "general_information", history: contextForSupport(rows).slice(-AGENT_HISTORY_TURNS), task: WELCOME_TASK, facts: [] });
+    if (result?.kind === "answer") answer = result.text.trim();
+  } catch { /* sem resposta do modelo: sai só o aviso da OS */ }
+  const text = answer ? `${answer}
+
+${WELCOME_OS_FOOTER}` : `Recebemos sua mensagem! ${WELCOME_OS_FOOTER}`;
+  const delivery = await deliver(options, input, text);
+  // Fica na fila (assinatura `ia`): a pergunta de um cliente novo é para a equipe ver.
+  return recordTurn(repository, input, metrics, {
+    content: delivery.sent ? delivery.text ?? text : text, delivery, status: delivery.sent ? AUTO_REPLIED_STATUS : SUGGESTED_STATUS,
+    intent: "general_information", handoff: true, handoffReason: null,
+    classified: { intent: "general_information", confidence: 1, source: "flow" },
+    label: "Resposta a cliente novo depois das boas-vindas", sender: AI_SENDER,
+  });
 }
 
 async function currentTurnClarification(repository: ChannelRepository, input: ChannelMessageInput, metrics: SupportMetricsRepository | undefined, options: ChannelOptions, text: string, keepInQueue = false): Promise<ChannelResponse> {

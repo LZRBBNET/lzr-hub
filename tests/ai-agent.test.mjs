@@ -1,7 +1,7 @@
 import test from "node:test";
 import { AI_LIMIT_TEXT, aiReplyLimit } from "../lib/platform/ai-usage-limit-shared.ts";
 import assert from "node:assert/strict";
-import { CHANNEL_NAME, MemoryChannelRepository, SUGGESTION_ROLE, courtesyReply, isCourtesyAfterDispatch, processChannelMessage, promisesHuman } from "../lib/platform/n8n-channel-service.ts";
+import { CHANNEL_NAME, MemoryChannelRepository, SUGGESTION_ROLE, WELCOME_OS_FOOTER, courtesyReply, isCourtesyAfterDispatch, processChannelMessage, promisesHuman } from "../lib/platform/n8n-channel-service.ts";
 import { MemorySupportMetricsRepository } from "../lib/platform/support-metrics.ts";
 import { MemoryReplyRepository } from "../lib/platform/attendant-reply-service.ts";
 import { MemoryConversationStateRepository } from "../lib/platform/conversation-state-service.ts";
@@ -70,7 +70,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   let n = 0;
   // Reproduz a rota da Meta com FEATURE_AI_AGENT: a IA fala sempre, em modo conversa.
   // `afterDispatch`: como a rota faz quando a fala é cortesia a uma mensagem que a BBNET disparou — sem triagem.
-  const receber = async (text, { afterDispatch } = {}) => {
+  const receber = async (text, { afterDispatch, afterDispatchAnswered } = {}) => {
     const wamid = `wamid.A${++n}`;
     const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true });
     const auto = await metaAutoReplyOptions({
@@ -80,7 +80,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
       conversational: true,
     }, CLIENTE);
     return processChannelMessage(channel, { externalConversationId: CLIENTE, text, idempotencyKey: wamid, correlationId: `c-${wamid}` }, new MemorySupportMetricsRepository(), {
-      ...auto, afterDispatch, triage: triage?.hooks, trustActionUnavailable, onTrustActionStage,
+      ...auto, afterDispatch, afterDispatchAnswered, triage: triage?.hooks, trustActionUnavailable, onTrustActionStage,
       doubtBot: auto.autoReply && auto.send ? { send: auto.send, answer: doubtBotAnswerer(botConfig, () => docs.list(200)), agent: true, handedOff: triage?.handedOff } : undefined,
     });
   };
@@ -677,4 +677,18 @@ test("resposta de cortesia às boas-vindas não abre atendimento nem protocolo; 
   assert.doesNotMatch(textos()[0], /protocolo/i);
   assert.equal(tickets.tickets.length, 0, "nenhum atendimento aberto");
   assert.equal((await historico()).at(-1).sentBy, AI_AGENT_SENDER, "a conversa não fica na fila");
+});
+
+test("pergunta depois das boas-vindas: responde com o aviso da OS no fim, uma vez; depois fica quieta — nunca abre protocolo", async () => {
+  const { receber, textos, tickets, historico, chamadasN8n } = await montar({ n8n: async () => "Atendemos de segunda a sexta, das 8h às 12h e das 14h às 18h." });
+  await receber("qual o horario de voces?", { afterDispatch: "welcome" });
+  assert.equal(textos().length, 1);
+  assert.match(textos()[0], /segunda a sexta/);
+  assert.ok(textos()[0].endsWith(WELCOME_OS_FOOTER), "o aviso da OS vai no fim");
+  assert.match(chamadasN8n[0].task, /cliente NOVO/);
+  await receber("e quando o tecnico vem?", { afterDispatch: "welcome", afterDispatchAnswered: true });
+  assert.equal(textos().length, 1, "depois da resposta, a IA não fala mais");
+  assert.equal(tickets.tickets.length, 0, "nenhum protocolo");
+  const rows = await historico();
+  assert.equal(rows.at(-1).role, "customer", "a fala ficou guardada para a equipe");
 });

@@ -128,13 +128,14 @@ export async function POST(request: Request) {
     maxSends: positive(process.env.OUTBOUND_MAX_PER_RUN, 150),
     dailyCap: positive(process.env.OUTBOUND_DAILY_CAP, 900),
     onlyTo: parseOnlyTo(process.env.OUTBOUND_ONLY_TO),
-    // Boas-vindas e aniversário entram na conversa do cliente: quem responde ("obrigado!") tem contexto para o atendente
-    // e para a IA. Em 01/12 a resposta às boas-vindas chegou "do nada" e a IA perguntou da internet. Vai no número que a
-    // Meta devolve (`wa_id`), que é o mesmo da resposta — sem nono dígito, quando for o caso. Cobrança e avisos de rede
-    // não entram: são centenas por dia e encheriam Atendimentos de conversas sem fala do cliente.
+    // Toda mensagem disparada entra na conversa do cliente (Vinícius, 01/12: "mostrar a conversa inteira… está cortado"):
+    // quem responde ("obrigado!", "Quero o PIX") tem contexto para o atendente e para a IA. Vai no número que a Meta
+    // devolve (`wa_id`), o mesmo da resposta — sem nono dígito, quando for o caso. Cobrança e avisos de rede (centenas
+    // por dia) levam a marca `aviso:` no correlationId: a lista de Atendimentos só mostra a conversa quando há algo além
+    // deles (o cliente respondeu, um atendente escreveu). Boas-vindas e aniversário (`disparo:`) aparecem sempre.
     onSent: async ({ phone, waId, text, messageId, kind }: { phone: string; waId?: string; text: string; messageId: string | null; kind: string }) => {
-      if (kind !== "welcome" && kind !== "birthday") return;
-      await new D1ChannelRepository(db).saveMessages(CHANNEL_NAME, waId ?? phone, [{ role: "agent", content: text, sentBy: "ia", ...(messageId ? { externalMessageId: messageId } : {}) }]);
+      const mark = kind === "welcome" || kind === "birthday" ? "disparo" : "aviso";
+      await new D1ChannelRepository(db).saveMessages(CHANNEL_NAME, waId ?? phone, [{ role: "agent", content: text, sentBy: "ia", correlationId: `${mark}:${kind}`, ...(messageId ? { externalMessageId: messageId } : {}) }]);
     },
   };
   try {
