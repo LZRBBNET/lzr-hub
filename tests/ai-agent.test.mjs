@@ -56,7 +56,7 @@ const n8nPadrao = async (body) => {
   return "NAO_SEI";
 };
 
-async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false } = {}) {
+async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false, verifiedNoConnectionFlow = false } = {}) {
   const docs = new MemoryKnowledgeRepository();
   for (const [title, content] of DOCS) { const doc = await docs.create({ title, category: "geral", content }); await docs.publish(doc.id); }
   const channel = new MemoryChannelRepository();
@@ -72,7 +72,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   // `afterDispatch`: como a rota faz quando a fala é cortesia a uma mensagem que a BBNET disparou — sem triagem.
   const receber = async (text, { afterDispatch, afterDispatchAnswered } = {}) => {
     const wamid = `wamid.A${++n}`;
-    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true });
+    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true, verifiedNoConnectionFlow, internalDiagnosisOnly: verifiedNoConnectionFlow });
     const auto = await metaAutoReplyOptions({
       enabled: true, states, messages: channel, claims, config: metaConfig, channel: CHANNEL_NAME,
       delivery: { begin: async () => "t", finish: async () => {}, settleUncertain: async () => {} },
@@ -757,4 +757,70 @@ test("sem internet e o IXC mostra o sinal chegando: perguntas; sem resposta sati
   assert.equal(pedidos.length, 0, "com sinal chegando, a pergunta repetida não vira OS");
   assert.match(textos().at(-1), /uma atendente continuar com você/);
   assert.equal(ticket().stage, "handoff");
+});
+
+const verifiedFiber = ({ online = false, rxDbm = null, dated = true, contracts = ["9"], explicitNoSignal = true, incident, neverConnected = false, contractStatus = "A" } = {}) => () => Promise.resolve(diagnoseConnection({
+  logins: contracts.map((contractId, i) => ({ id: String(i + 1), contractId, online, neverConnected, neighborhood: "Bairro QA" })),
+  contracts: contracts.map(id => ({ id, status: contractStatus, internetStatus: "A", trustUnlockActive: false })),
+  openServiceOrders: [],
+  fiber: [{ loginId: "1", rxDbm, txDbm: null, readAt: dated ? new Date().toISOString() : undefined, explicitNoSignal }],
+}, incident ? [{ title: "Falha QA", neighborhood: "Bairro QA", city: "Cidade QA", startedAt: new Date().toISOString() }] : []));
+
+test("rota com diagnóstico interno: sem sinal confirmado consulta, abre OS no mesmo turno e só então informa o número", async () => {
+  const steps = [];
+  const { receber, textos, chamadasN8n, ticket } = await montar({ verifiedNoConnectionFlow: true,
+    lookup: async () => ({ id: "71" }), diagnose: async () => { steps.push("ixc"); return verifiedFiber()(); },
+    serviceOrder: async (input) => { steps.push("os"); assert.equal(input.contractId, "9"); assert.equal(input.verifiedNoConnection, true); return { status: "success", orderId: "302005", detail: "OK" }; } });
+  await receber("estou sem internet");
+  assert.deepEqual(steps, ["ixc", "os"]);
+  assert.match(textos()[0], /sinal não está chegando/);
+  assert.match(textos()[0], /Abri a O.S. nº 302005/);
+  assert.doesNotMatch(textos()[0], /manhã ou tarde/);
+  assert.equal(chamadasN8n.length, 0);
+  assert.equal(ticket().stage, "handoff");
+});
+
+test("com sinal: faz perguntas; só abre O.S. após confirmação que não resolveu e nova leitura", async () => {
+  let reads = 0, writes = 0;
+  const { receber, textos, chamadasN8n } = await montar({ verifiedNoConnectionFlow: true, offHours: true,
+    lookup: async () => ({ id: "71" }), diagnose: async () => { reads++; return verifiedFiber({ online: true, rxDbm: -19 })(); },
+    serviceOrder: async () => { writes++; return { status: "success", orderId: "302006", detail: "OK" }; } });
+  await receber("estou sem internet");
+  assert.match(textos()[0], /todos os aparelhos/);
+  assert.equal(writes, 0);
+  await receber("Reiniciei e não voltou");
+  assert.equal(reads, 2);
+  assert.equal(writes, 1);
+  assert.match(textos().at(-1), /Abri a O.S. nº 302006/);
+  assert.equal(chamadasN8n.length, 0);
+});
+
+test("sem evidência, falha de IXC, dois contratos ou massiva: não abre visita automática", async () => {
+  for (const diagnose of [verifiedFiber({ dated: false }), verifiedFiber({ explicitNoSignal: false }),
+    verifiedFiber({ contracts: ["9", "10"] }), verifiedFiber({ incident: true }), verifiedFiber({ neverConnected: true }),
+    verifiedFiber({ contractStatus: "P" }), async () => {throw new Error("IXC fora");}]) {
+    let writes = 0;
+    const { receber, textos } = await montar({ verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), diagnose, serviceOrder: async () => { writes++; } });
+    await receber("estou sem internet");
+    assert.equal(writes, 0);
+    assert.doesNotMatch(textos()[0], /não está chegando|Abri a O.S.|vai ao endereço/);
+    assert.match(textos()[0], /equipe/i);
+  }
+});
+
+test("abertura sem comprovação não promete número nem visita", async () => {
+  const { receber, textos } = await montar({ verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), diagnose: verifiedFiber(),
+    serviceOrder: async () => ({ status: "unknown", detail: "IXC sem releitura" }) });
+  await receber("estou sem internet");
+  assert.match(textos()[0], /Não consegui confirmar uma O.S./);
+  assert.doesNotMatch(textos()[0], /Abri a O.S.|vai ao endereço/);
+});
+
+test("ordem técnica existente: informa apenas a confirmada, sem prometer uma segunda visita", async () => {
+  const { receber, textos } = await montar({ verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), diagnose: verifiedFiber(),
+    serviceOrder: async () => ({ status: "existing", orderId: "302012", detail: "OS anterior no mesmo contrato" }) });
+  await receber("estou sem internet");
+  assert.match(textos()[0], /O.S. nº 302012/);
+  assert.match(textos()[0], /Não abri outra/);
+  assert.doesNotMatch(textos()[0], /vai ao endereço/);
 });
