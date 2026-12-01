@@ -491,7 +491,7 @@ export class IxcReadonlyProvider {
    * login sem sessão nenhuma registrada (sem data de conexão, sem IP; medido em 01/12: 2.591 logins). SS conta como
    * desconectado e nunca conectado — antes virava "o IXC não informou", e a IA ficava sem diagnóstico.
    */
-  async getServiceDiagnosis(customerId:string,correlationId:string):Promise<IxcServiceDiagnosisData>{
+  async getServiceDiagnosis(customerId:string,correlationId:string,confirmedLoginId?:string):Promise<IxcServiceDiagnosisData>{
     this.guard.assertCustomer(customerId);
     const [logins,contracts,orders]=await Promise.all([
       this.read("getConnection",endpoints.getConnection,"id_cliente",customerId,correlationId,50,customerId,{sortname:"radusuarios.id",sortorder:"desc"}),
@@ -503,8 +503,9 @@ export class IxcReadonlyProvider {
     const activeContracts=new Set(contracts.filter((raw)=>own(raw)&&raw.status==="A").map((raw)=>String(raw.id??"")));
     // Sinal óptico da ONU: é o que separa "problema na casa" de "problema na rede". Dos logins dos contratos ativos
     // (os que podem estar sem internet), até 3; sem contrato ativo, o login mais novo. Falha aqui não derruba o diagnóstico.
-    const candidates=logins.filter((raw)=>own(raw)&&activeContracts.has(String(raw.id_contrato??""))).slice(0,3);
-    const fiberLogins=(candidates.length?candidates:logins.slice(0,1)).map((raw)=>String(raw.id??"")).filter(Boolean);
+    const ownActive=logins.filter((raw)=>own(raw)&&activeContracts.has(String(raw.id_contrato??"")));
+    const candidates=confirmedLoginId ? ownActive.filter((raw)=>String(raw.id??"")===confirmedLoginId).slice(0,1) : ownActive.slice(0,3);
+    const fiberLogins=(candidates.length||confirmedLoginId?candidates:logins.slice(0,1)).map((raw)=>String(raw.id??"")).filter(Boolean);
     const fiber=(await Promise.all(fiberLogins.map((loginId)=>this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId)
       .then((rows)=>rows.map((raw)=>({...raw,id_login:raw.id_login??loginId}))).catch(()=>[])))).flat();
     // "0.00" é o IXC sem leitura (ONU desligada ou sem fibra), não um sinal perfeito.

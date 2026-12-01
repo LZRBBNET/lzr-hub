@@ -1,3 +1,4 @@
+import { MAX_VISIT_PILOT_CONTRACTS, visitAddressPilot } from "@/lib/platform/visit-address-pilot";
 import { DbConversationDelivery } from "@/lib/platform/conversation-delivery-service";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
@@ -303,13 +304,26 @@ export async function POST(request: Request) {
       receiver:message.phoneNumberId,expectedReceiver:sendConfig?.phoneNumberId,id:message.messageId,sentAt:message.sentAt},Date.now());
     const officialTrustMessage = trustScope === "eligible";
     // Não converte a localização em texto nem a habilita para ações financeiras.
-    const visitPinScope = message.kind === "location" && !!agentConfig && !publicLane &&
+    const signedLocation = message.kind === "location" && !!agentConfig && !publicLane &&
       process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true" && trustScopeStage({
         kind: "text", transcribed: false, senderVerified: message.canonicalSender === true,
         receiver: message.phoneNumberId, expectedReceiver: sendConfig?.phoneNumberId, id: message.messageId, sentAt: message.sentAt,
       }, Date.now()) === "eligible";
-    const waitingAddress = visitPinScope ? await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => undefined) : undefined;
-    const technicalLocation = !!(waitingAddress?.intent === "technical_no_connection" && waitingAddress.diagnosis?.visitAddressPromptAt &&
+    const visitPilotScope = () => agentConfig && !publicLane && process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true"
+      ? visitAddressPilot(process.env, { sender: message.phone, sentAt: message.sentAt, verified: officialTrustMessage || signedLocation }) : undefined;
+    const visitPilotCustomer = visitPilotScope();
+    const matchesVisitPilot = async () => {
+      if (!provider || !visitPilotCustomer || visitPilotScope() !== visitPilotCustomer) return false;
+      try {
+        const match = await provider.matchCustomerByPhone(message.phone, correlationId);
+        if (match.kind !== "one" || match.customer.id !== visitPilotCustomer) return false;
+        const contracts = await provider.listActiveContracts(visitPilotCustomer, correlationId);
+        return contracts.complete && contracts.ids.length >= 2 && contracts.ids.length <= MAX_VISIT_PILOT_CONTRACTS;
+      } catch { return false; }
+    };
+    const visitPilotEligible = !!visitPilotCustomer && await matchesVisitPilot();
+    const waitingAddress = signedLocation && visitPilotEligible ? await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => undefined) : undefined;
+    const technicalLocation = !!(waitingAddress?.intent === "technical_no_connection" && waitingAddress.ixcCustomerId === visitPilotCustomer && waitingAddress.diagnosis?.visitAddressPromptAt &&
       !waitingAddress.diagnosis.visitTroubleshooting && waitingAddress.stage !== "handoff");
     const officialTechnicalMessage = officialTrustMessage || technicalLocation;
     // Resposta a uma mensagem que a BBNET disparou (Vinícius, 01/12/2026) não abre atendimento nem protocolo:
@@ -330,15 +344,19 @@ export async function POST(request: Request) {
       // Não habilita outra faixa nem altera as travas de entrega existentes.
       verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTechnicalMessage &&
         process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true",
-      visitAddress: provider && officialTechnicalMessage ? ixcVisitAddress(provider, correlationId) : undefined,
+      visitAddress: provider && visitPilotEligible ? async (customerId, address, pin) =>
+        customerId === visitPilotCustomer && visitPilotScope() === visitPilotCustomer
+          ? ixcVisitAddress(provider, correlationId)(customerId, address, pin) : undefined : undefined,
       visitPin: technicalLocation ? message.visitPin : undefined,
       // Pedido técnico pronto vira OS no IXC — com auditoria de cada tentativa, inclusive a bloqueada.
       serviceOrder: agentConfig && provider ? async (input) => {
         const result = await openAiServiceOrder({
-          enabled: aiServiceOrderEnabled(), requireVisitAddress: true, provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
+          enabled: aiServiceOrderEnabled(), requireVisitAddress: visitPilotEligible, provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
           // Cidade → técnicos (tabela da operação, no banco): sem linha para a cidade, a OS nasce sem técnico.
           routes: new DbTechnicianRoutesRepository(db),
           open: async (order, corr) => {
+            if (input.visitAddressProof && (!visitPilotEligible || input.customerId !== visitPilotCustomer || !await matchesVisitPilot()))
+              throw new Error("VISIT_ADDRESS_PILOT_SCOPE_CHANGED");
             if (input.verifiedNoConnection) {
               const [owner, ticket] = await Promise.all([
                 new DbConversationStateRepository(db).get(CHANNEL_NAME, message.phone), tickets.findOpen(CHANNEL_NAME, message.phone),

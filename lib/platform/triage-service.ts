@@ -1,3 +1,4 @@
+import { MAX_VISIT_PILOT_CONTRACTS } from "./visit-address-pilot.ts";
 import { confirmVisitAddress, visitAddressCandidate, type VisitAddressProof, type VisitPin } from "./visit-address-shared.ts";
 import { servicePreferences } from "../agent/service-preferences.ts";
 import { promisesPayment } from "./support-reply.ts";
@@ -222,12 +223,12 @@ export const DIAGNOSIS_BUDGET_MS = 6000;
  * diagnóstico: só deixa de aparecer.
  */
 export function ixcDiagnose(
-  provider: { getServiceDiagnosis(customerId: string, correlationId: string): Promise<DiagnosisInput> },
+  provider: { getServiceDiagnosis(customerId: string, correlationId: string, confirmedLoginId?: string): Promise<DiagnosisInput> },
   incidents: Pick<IncidentsRepository, "list">,
   correlationId: string,
 ): Diagnose {
   return async (customerId, confirmed) => {
-    const [data, recent] = await Promise.all([provider.getServiceDiagnosis(customerId, correlationId), incidents.list(50).catch(() => null)]);
+    const [data, recent] = await Promise.all([provider.getServiceDiagnosis(customerId, correlationId, confirmed?.loginId), incidents.list(50).catch(() => null)]);
     const scoped = confirmed ? {
       ...data,
       contracts: data.contracts.filter(contract => contract.id === confirmed.contractId),
@@ -250,7 +251,7 @@ type VisitAddressProvider = Pick<import("./ai-service-order.ts").AiServiceOrderD
 export function ixcVisitAddress(provider: VisitAddressProvider, correlationId: string): VisitAddressLookup {
   return async (customerId, text, pin) => {
     const active = await provider.listActiveContracts(customerId, correlationId);
-    if (!active.complete || active.ids.length < 2 || active.ids.length > 5) return undefined;
+    if (!active.complete || active.ids.length < 2 || active.ids.length > MAX_VISIT_PILOT_CONTRACTS) return undefined;
     const candidates = await Promise.all(active.ids.map(async (contractId) => {
       const { complete, logins } = await provider.listContractLogins(customerId, contractId, correlationId);
       if (!complete || logins.length !== 1) return undefined;
@@ -680,7 +681,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     diagnosedNow = true;
     const proof: VisitAddressProof | undefined = confirmed ?? (unresolved ? ticket.diagnosis?.visitAddressProof : undefined);
     const age = at().valueOf() - Date.parse(ticket.diagnosis?.visitAddressPromptAt ?? "");
-    const valid = !proof || (age >= 0 && age < 15 * 60_000 && await withinBudget(sameHolder(), DIAGNOSIS_BUDGET_MS).catch(() => false));
+    const valid = !proof || (!!mode.visitAddress && age >= 0 && age < 15 * 60_000 && await withinBudget(sameHolder(), DIAGNOSIS_BUDGET_MS).catch(() => false));
     const fresh = valid ? await diagnoseTicket(repository, ticket, intent, diagnose, DIAGNOSIS_BUDGET_MS, true, proof) : undefined;
     diagnosisNow = fresh ?? null;
     const handoff = async (text: string): Promise<TriageTurn> => {
