@@ -29,23 +29,23 @@ export interface TemplateDefinition {
 
 export const TEMPLATES = {
   billingDueSoon: {
-    name: "lzr_fatura_vence_em_3_dias", category: "UTILITY",
-    body: "Olá, {{1}}! Passando para lembrar que sua fatura da BBNET no valor de {{2}} vence em {{3}}. Se quiser pagar agora com PIX, toque em \"Quero o PIX\" que eu envio o código por aqui. Se já pagou, pode desconsiderar.",
+    name: "bbnet_fatura_vence_em_3_dias_v2", category: "UTILITY",
+    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Passando só para lembrar que sua fatura de {{2}} vence em {{3}}. Se ficar mais fácil, toque em \"Quero o PIX\" que a gente te manda o código por aqui mesmo. Se já pagou, obrigado e pode desconsiderar! 💚",
     example: ["Maria", "R$ 99,90", "21/11"], quickReplies: ["Quero o PIX"],
   },
   billingDueToday: {
-    name: "lzr_fatura_vence_hoje", category: "UTILITY",
-    body: "Olá, {{1}}! Sua fatura da BBNET no valor de {{2}} vence hoje, {{3}}. Para pagar com PIX agora, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar.",
+    name: "bbnet_fatura_vence_hoje_v2", category: "UTILITY",
+    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET 😊 Um lembrete rapidinho: sua fatura de {{2}} vence hoje, {{3}}. Quer pagar agora pelo PIX? É só tocar em \"Quero o PIX\" que a gente te manda o código por aqui. Se já pagou, obrigado e pode desconsiderar! 💚",
     example: ["Maria", "R$ 99,90", "18/11"], quickReplies: ["Quero o PIX"],
   },
   billingOverdue: {
-    name: "lzr_fatura_em_atraso", category: "UTILITY",
-    body: "Olá, {{1}}. Ainda não identificamos o pagamento da sua fatura da BBNET de {{2}}, que venceu em {{3}}. Para regularizar com PIX, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar.",
+    name: "bbnet_fatura_em_atraso_v2", category: "UTILITY",
+    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. Vimos que a fatura de {{2}}, que venceu em {{3}}, ainda aparece em aberto por aqui. Às vezes passa batido, acontece! Se quiser resolver agora, toque em \"Quero o PIX\" que a gente te manda o código. Se já pagou, pode desconsiderar. E se estiver com alguma dificuldade, é só responder que a gente conversa. 💚",
     example: ["Maria", "R$ 99,90", "17/11"], quickReplies: ["Quero o PIX"],
   },
   billingBlockWarning: {
-    name: "lzr_aviso_antes_do_bloqueio", category: "UTILITY",
-    body: "Olá, {{1}}. Sua fatura da BBNET de {{2}}, vencida em {{3}}, continua em aberto e a conexão pode ser bloqueada automaticamente amanhã. Pagando com PIX a liberação é imediata: toque em \"Quero o PIX\" e eu envio o código por aqui.",
+    name: "bbnet_aviso_antes_do_bloqueio_v2", category: "UTILITY",
+    body: "Oi, {{1}}, tudo bem? Aqui é da BB NET. A fatura de {{2}}, que venceu em {{3}}, ainda está em aberto, e a gente não quer que você fique sem internet: pelo sistema, a conexão pode ser suspensa a partir de amanhã. Pagando pelo PIX, tudo continua normal na hora. É só tocar em \"Quero o PIX\". Se estiver passando por alguma dificuldade, responda esta mensagem que a gente procura uma solução junto com você. 💚",
     example: ["Maria", "R$ 99,90", "12/11"], quickReplies: ["Quero o PIX"],
   },
   outageStart: {
@@ -85,10 +85,34 @@ export const TEMPLATES = {
 
 export type TemplateKey = keyof typeof TEMPLATES;
 
+/**
+ * Modelos aposentados (01/12: a cobrança saía "seca", e os textos foram reescritos com nome novo, que a Meta aprova de
+ * novo). Continuam aqui porque o registro de disparos guarda o nome do modelo, e a conversa mostra o texto de quando a
+ * mensagem saiu; e porque a resposta do cliente a um aviso antigo ainda precisa ser reconhecida como resposta a ele.
+ */
+const RETIRED_TEMPLATES: Record<string, { key: TemplateKey; body: string }> = {
+  lzr_fatura_vence_em_3_dias: { key: "billingDueSoon", body: "Olá, {{1}}! Passando para lembrar que sua fatura da BBNET no valor de {{2}} vence em {{3}}. Se quiser pagar agora com PIX, toque em \"Quero o PIX\" que eu envio o código por aqui. Se já pagou, pode desconsiderar." },
+  lzr_fatura_vence_hoje: { key: "billingDueToday", body: "Olá, {{1}}! Sua fatura da BBNET no valor de {{2}} vence hoje, {{3}}. Para pagar com PIX agora, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar." },
+  lzr_fatura_em_atraso: { key: "billingOverdue", body: "Olá, {{1}}. Ainda não identificamos o pagamento da sua fatura da BBNET de {{2}}, que venceu em {{3}}. Para regularizar com PIX, toque em \"Quero o PIX\" e eu envio o código por aqui. Se já pagou, pode desconsiderar." },
+  lzr_aviso_antes_do_bloqueio: { key: "billingBlockWarning", body: "Olá, {{1}}. Sua fatura da BBNET de {{2}}, vencida em {{3}}, continua em aberto e a conexão pode ser bloqueada automaticamente amanhã. Pagando com PIX a liberação é imediata: toque em \"Quero o PIX\" e eu envio o código por aqui." },
+};
+
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const TEMPLATE_PATTERNS = (Object.keys(TEMPLATES) as TemplateKey[]).map((key) => ({
-  key, pattern: new RegExp(`^${TEMPLATES[key].body.split(/\{\{\d+\}\}/).map(escapeRegex).join(".+?")}$`, "s"),
-}));
+const bodyPattern = (body: string) => new RegExp(`^${body.split(/\{\{\d+\}\}/).map(escapeRegex).join(".+?")}$`, "s");
+const TEMPLATE_PATTERNS = [
+  ...(Object.keys(TEMPLATES) as TemplateKey[]).map((key) => ({ key, pattern: bodyPattern(TEMPLATES[key].body) })),
+  ...Object.values(RETIRED_TEMPLATES).map(({ key, body }) => ({ key, pattern: bodyPattern(body) })),
+];
+
+/**
+ * O texto de um modelo pelo nome gravado no registro de disparos, com os campos variáveis como "…" (o registro não
+ * guarda nome, valor nem data). É o que a conversa mostra para disparo anterior a 01/12, quando o envio ainda não
+ * era gravado na conversa.
+ */
+export function dispatchedTextForTemplate(name: string): string | undefined {
+  const body = Object.values(TEMPLATES).find((template) => template.name === name)?.body ?? RETIRED_TEMPLATES[name]?.body;
+  return body?.replace(/\{\{\d+\}\}/g, "…");
+}
 
 /** Qual modelo gerou este texto gravado na conversa (boas-vindas, aniversário, pesquisa), ou `undefined`. */
 export function dispatchedTemplateOf(text: string): TemplateKey | undefined {

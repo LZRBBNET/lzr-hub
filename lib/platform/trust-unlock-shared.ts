@@ -68,13 +68,13 @@ export function trustUnlockDecision(facts: TrustUnlockFacts, at: Date = new Date
 
 /** O que a IA diz ao cliente em cada desfecho. Nada promete prazo que o IXC não informou. */
 export const TRUST_UNLOCK_TEXT = {
-  done: "Pronto: liberei sua internet em confiança enquanto o pagamento compensa. Pode levar alguns minutos para voltar; se não voltar, desligue o equipamento da tomada por 30 segundos e ligue de novo. O pagamento continua necessário para não bloquear de novo.",
-  needsCpf: "Para liberar, preciso confirmar o titular do contrato: me diga o CPF, só os números.",
-  notBlocked: "Pelo seu cadastro, a internet não está bloqueada por atraso, então não há o que liberar. Se estiver sem conexão, me conte o que aparece nas luzes do equipamento.",
-  alreadyActive: "Sua internet já está liberada em confiança. Assim que o pagamento compensar, fica tudo normal.",
-  manualBlock: "O bloqueio do seu contrato não é por atraso, então não consigo liberar por aqui. A equipe confere com você no próximo atendimento.",
-  usedLate: "O desbloqueio de confiança já foi usado no mês passado e aquela fatura foi paga com atraso, então não consigo liberar de novo por aqui. Pagando o PIX, a internet volta na hora.",
-  refused: "O sistema não aceitou liberar agora. Pagando o PIX, a internet volta na hora; se preferir, a equipe confere com você.",
-  failed: "Não consegui liberar agora por uma falha no sistema. Pagando o PIX, a internet volta na hora; a equipe também vai conferir.",
-  unidentified: "Este número de WhatsApp não está no cadastro de um único contrato, então não consigo liberar por aqui. Pagando a fatura, a internet volta na hora.",
+  done: "Prontinho! Liberei sua internet em confiança enquanto o pagamento compensa. Pode levar alguns minutos para voltar; se não voltar, desligue o equipamento da tomada por 30 segundos e ligue de novo. O pagamento continua necessário para não bloquear de novo.",
+  needsCpf: "Claro, vamos resolver! Para liberar, só preciso confirmar o titular do contrato: me passa o CPF, só os números?",
+  notBlocked: "Boa notícia: pelo seu cadastro, a internet não está bloqueada por atraso. Se mesmo assim estiver sem conexão, me conte o que aparece nas luzes do equipamento.",
+  alreadyActive: "Sua internet já está liberada em confiança 😊 Assim que o pagamento compensar, fica tudo normal.",
+  manualBlock: "Vi aqui que o bloqueio do seu contrato não é por atraso, então não consigo liberar por aqui. Mas pode ficar tranquilo: a equipe confere com você no próximo atendimento.",
+  usedLate: "Entendo, e queria muito ajudar. Só que o desbloqueio de confiança já foi usado no mês passado e aquela fatura foi paga com atraso, então desta vez não consigo liberar por aqui. Pagando pelo PIX, a internet volta na hora, e se quiser, já te mando o código.",
+  refused: "Tentei, mas o sistema não aceitou liberar agora. Pagando pelo PIX, a internet volta na hora; se preferir, a equipe confere com você.",
+  failed: "Poxa, não consegui liberar agora por uma falha do nosso sistema, desculpa. Pagando pelo PIX, a internet volta na hora, e a equipe também vai conferir pra você.",
+  unidentified: "Não consegui achar este número de WhatsApp no cadastro de um único contrato, então não consigo liberar por aqui. Pagando a fatura, a internet volta na hora, e a equipe pode te ajudar com o cadastro.",
 } as const;

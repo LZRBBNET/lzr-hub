@@ -40,7 +40,7 @@ test("o rascunho leva vencimento, valor, situação e a linha digitável quando 
   assert.match(texto, /2 faturas em aberto/);
   assert.match(texto, /vence 10\/10\/2026 — R\$\s?99,90 \(vencida\)/);
   assert.match(texto, /Linha digitável da que vence primeiro:\n34191/);
-  assert.match(invoiceDraft([]), /Não encontrei fatura em aberto/);
+  assert.match(invoiceDraft([]), /não encontrei nenhuma fatura em aberto/);
 });
 
 /* ------------------------------------------------------------ fluxo --- */
@@ -107,7 +107,7 @@ test("com FEATURE_AI_INVOICE a IA manda a fatura", async () => {
   const { receber, enviados } = montar({ sendData: true });
   await receber("quero a segunda via do boleto");
   await receber("52998224725");
-  assert.match(enviados[1], /Titular confirmado! Você tem 1 fatura em aberto/);
+  assert.match(enviados[1], /titular confirmado! Encontrei 1 fatura em aberto/);
   assert.match(enviados[1], /34191\.79001/);
 });
 
@@ -165,7 +165,7 @@ test("modo observação: nada é pedido; se o cliente manda o CPF, o atendente r
 
   const cpf = await receber("meu cpf 52998224725");
   assert.equal(enviados.length, 0);
-  assert.match(cpf.suggestion, /Titular confirmado! Você tem 1 fatura em aberto/);
+  assert.match(cpf.suggestion, /titular confirmado! Encontrei 1 fatura em aberto/);
   assert.equal(ticket().selfService.step, "verified");
 });
 

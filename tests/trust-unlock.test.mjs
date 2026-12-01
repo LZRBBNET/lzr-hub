@@ -55,7 +55,7 @@ test("libera pelo IXC com o titular confirmado, uma vez por atendimento, e regis
     const { deps: d, ledger, chamadas } = deps();
     const r1 = await aiTrustUnlock(d, ENTRADA);
     assert.equal(r1.status, "done");
-    assert.match(r1.text, /liberei sua internet em confiança/);
+    assert.match(r1.text, /liberei sua internet em confiança/i);
     assert.deepEqual(chamadas, ["48882"]);
     assert.equal(ledger.rows.find((row) => row.operation === TRUST_UNLOCK_OPERATION).status, "success");
     const r2 = await aiTrustUnlock(d, ENTRADA);
