@@ -34,6 +34,27 @@ export async function listMetaTemplates(config: MetaTemplatesConfig): Promise<{ 
 }
 
 /**
+ * A conta do WhatsApp (WABA): se tem forma de pagamento (`primary_funding_id`), a revisão da conta e a moeda. Sem
+ * pagamento a Meta aceita o envio de modelo e recusa a entrega (131042). Melhor esforço: campo que a Meta não
+ * reconhece derruba a consulta inteira, então tenta com menos campos.
+ */
+export async function getWabaInfo(config: MetaTemplatesConfig): Promise<{ ok: true; info: Record<string, unknown> } | { ok: false; reason: string }> {
+  for (const fields of ["name,currency,account_review_status,primary_funding_id", "name,currency,account_review_status", "name"]) {
+    try {
+      const response = await (config.fetcher ?? fetch)(`https://graph.facebook.com/${config.graphVersion}/${encodeURIComponent(config.wabaId)}?fields=${fields}`, { headers: { Authorization: `Bearer ${config.accessToken}` } });
+      const body = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: { message?: string } };
+      if (response.ok) {
+        const info: Record<string, unknown> = { ...body };
+        delete info.id;
+        return { ok: true, info: { ...info, hasPaymentMethod: fields.includes("primary_funding_id") ? !!body.primary_funding_id : "não consultado" } };
+      }
+      if (!/field|campo/i.test(String(body.error?.message ?? ""))) return { ok: false, reason: String(body.error?.message ?? response.status).slice(0, 200) };
+    } catch { return { ok: false, reason: "Não consegui falar com a Meta agora." }; }
+  }
+  return { ok: false, reason: "A Meta recusou todos os campos consultados." };
+}
+
+/**
  * Limite de conversas que a empresa pode começar por dia (`messaging_limit_tier`: TIER_250,
  * TIER_1K, TIER_10K, TIER_100K, TIER_UNLIMITED) e a qualidade do número. É o teto real da
  * cobrança: `OUTBOUND_DAILY_CAP` precisa caber nele.
