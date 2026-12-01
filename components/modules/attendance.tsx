@@ -750,7 +750,7 @@ function IxcPanel({ match }: { match:IxcMatch|null }) {
 function ConversationAuditPanel({audit}:{audit:ConversationAudit|null}){
   if(!audit)return <section className="details-section"><h3>Auditoria da IA</h3><p className="muted small">Nenhum atendimento registrado para esta conversa. Sem desfecho gravado, não há o que auditar.</p></section>;
   const missing = <em className="audit-missing">não registrado</em>;
-  const origem = audit.intentSource==="llm"
+  const origem = audit.handoffReason==="billing_dispute" ? <>Regra de contestação de cobrança</> : audit.intentSource==="llm"
     ? <>Modelo de linguagem{audit.intentModel?<> <code>{audit.intentModel}</code></>:null}</>
     : audit.intentSource==="rules" ? <>Regra de texto <InfoTip>O modelo não respondeu a tempo, ou está desligado.</InfoTip></>
     : audit.intentSource==="menu" ? <>O próprio cliente, no menu de assuntos</>

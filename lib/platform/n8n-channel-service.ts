@@ -1,3 +1,4 @@
+import { BILLING_DISPUTE_REPLY, BILLING_DISPUTE_SOURCE, BILLING_DISPUTE_UNAVAILABLE, isBillingDispute } from "./billing-dispute.ts";
 import { trustOutcomeStage, type TrustActionStage } from "./trust-unlock-stage.ts";
 import { ambiguousTechnicalReference, explicitUnverifiedOrderFollowup, previousTechnicalAssertion, processProtectedTechnicalTurn, protectedTechnicalIntent, publicGreeting, publicTechnicalQuestion, safeTechnicalModelQuestion, technicalContinuity, type TechnicalEmergencyOptions, type TechnicalQuestionStage } from "./meta-technical-emergency.ts";
 import { choosePilotStep, extractCurrentTechnicalPilot, isPossiblePilotAnswer, type ApprovedTechnicalStep } from "./technical-conversation-pilot.ts";
@@ -236,6 +237,9 @@ export interface TriageHooks {
    * antes do classificador — que nem chega a ver o documento.
    */
   intercept?(text: string, context: { autoReply: boolean }): Promise<TriageTurn | undefined>;
+  /** Marca a fila humana antes de qualquer resposta, mesmo em modo observação. */
+  recordBillingDispute?(): Promise<boolean>;
+  billingDisputePending?(): boolean;
   /** Depois de saber o assunto: um passo de autoatendimento no lugar da resposta aprovada (pedir o CPF, conferir o titular). */
   afterClassify?(classified: Classification, context: { text: string; autoReply: boolean }): Promise<TriageTurn | undefined>;
   /**
@@ -392,6 +396,25 @@ export async function processChannelMessage(
   if (stored !== (input.storedText ?? input.text)) input = { ...input, storedText: stored };
   const existing = await repository.findIdempotent(input.idempotencyKey);
   if (existing) return existing;
+  // Mantém o atendimento contestado com a equipe, sem retomar CPF, boleto ou Pix no próximo turno.
+  if (options.triage?.billingDisputePending?.()) return holdActionTurn(repository, input, options);
+  if (isBillingDispute(input.text)) {
+    const routed = await options.triage?.recordBillingDispute?.().catch(() => false) ?? false;
+    const reply = routed ? BILLING_DISPUTE_REPLY : BILLING_DISPUTE_UNAVAILABLE;
+    const footer = options.triage?.footer({ handoff: false });
+    const content = footer ? `${reply}
+
+${footer}` : reply;
+    // Preserva a trava de modo observação e do atendente; sem fila comprovada fica só a sugestão.
+    const delivery = routed && options.send ? await deliver(options, input, content) : { sent: false as const };
+    return recordTurn(repository, input, metrics, {
+      content: delivery.sent ? delivery.text ?? content : content, delivery,
+      status: delivery.sent ? AUTO_REPLIED_STATUS : SUGGESTED_STATUS,
+      intent: "complaint", handoff: routed, handoffReason: routed ? BILLING_DISPUTE_SOURCE : null,
+      classified: { intent: "complaint", confidence: 1, source: "flow" },
+      label: "Contestação de cobrança", sender: AI_SENDER,
+    });
+  }
   // Teto de respostas da IA por número (`ai-usage-limit-shared.ts`): antes de qualquer caminho que chame o modelo.
   if (options.autoReply) {
     const limit = aiReplyLimit(await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => []), options.now ?? Date.now());

@@ -6,6 +6,7 @@ import { MemoryReplyRepository } from "../lib/platform/attendant-reply-service.t
 import { MemoryConversationStateRepository } from "../lib/platform/conversation-state-service.ts";
 import { metaAutoReplyOptions } from "../lib/platform/meta-auto-reply-service.ts";
 import { MemoryTicketRepository, startTriage } from "../lib/platform/triage-service.ts";
+import { isBillingDispute } from "../lib/platform/billing-dispute.ts";
 import { DEFAULT_REPLY_TEMPLATES } from "../lib/platform/reply-templates-shared.ts";
 import {
   ASK_CPF_TEXT, DOCUMENT_PLACEHOLDER, INVALID_CPF_TEXT, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT, extractDocument, invoiceDraft, maskDocuments,
@@ -264,4 +265,55 @@ test("separadores alternativos não liberam documento inválido ou de outro titu
   await receber(pontuar(OUTRO_CPF));
   assert.equal(enviados[1], MISMATCH_TEXT);
   assert.equal(leituras.faturas, 0);
+});
+
+test("contestação tem prioridade sobre CPF já pedido; fica no Financeiro, sem ler fatura nem Pix", async () => {
+  const pixCalls = [];
+  const { receber, ticket, enviados, leituras, channel } = montar({ sendData: true, pixCode: async id => { pixCalls.push(id); return null; } });
+  await receber("Quero o Pix");
+  assert.equal(ticket().selfService.step, "awaiting_cpf");
+  const mixed = await receber("Já cancelei. Por que estão me cobrando? Meu CPF é 529.982.247.25");
+  assert.equal(mixed.handoff, true);
+  assert.equal(ticket().queue, "financeiro");
+  assert.equal(ticket().stage, "handoff");
+  assert.equal(ticket().selfService, null);
+  assert.match(enviados[1], /Financeiro conferir/);
+  assert.doesNotMatch(enviados[1], /Pix|boleto|CPF/i);
+  assert.deepEqual(leituras, { documento: 0, faturas: 0 });
+  assert.deepEqual(pixCalls, []);
+  const after = await receber("52998224725");
+  assert.equal(after.autoReply, false);
+  assert.equal(enviados.length, 2);
+  assert.deepEqual(leituras, { documento: 0, faturas: 0 });
+  const history = await channel.getHistory(CHANNEL_NAME, CLIENTE);
+  assert.ok(history.some(turn => turn.content.includes(DOCUMENT_PLACEHOLDER)));
+  assert.ok(history.every(turn => !turn.content.includes("529.982.247.25") && !turn.content.includes(CPF)));
+});
+
+test("contestação encaminha Financeiro mesmo quando IA está em observação", async () => {
+  const { receber, ticket, enviados, leituras } = montar({ autoReply: false });
+  const result = await receber("Eu não uso mas a internet, pq estão me cobrando?");
+  assert.equal(result.autoReply, false);
+  assert.equal(result.handoff, true);
+  assert.equal(ticket().queue, "financeiro");
+  assert.equal(ticket().stage, "handoff");
+  assert.deepEqual(enviados, []);
+  assert.deepEqual(leituras, { documento: 0, faturas: 0 });
+});
+
+test("não inventa encaminhamento se gravar a fila falhar", async () => {
+  const { receber, tickets, enviados, leituras } = montar();
+  const update = tickets.update.bind(tickets);
+  tickets.update = (id, patch) => patch.queue === "financeiro" ? Promise.reject(Error("synthetic")) : update(id, patch);
+  const result = await receber("Recebi uma cobrança indevida.");
+  assert.equal(result.handoff, false);
+  assert.equal(result.autoReply, false);
+  assert.match(result.suggestion, /precisa ser conferida/);
+  assert.deepEqual(enviados, []);
+  assert.deepEqual(leituras, { documento: 0, faturas: 0 });
+});
+
+test("separa dúvida de cobrança atual, cancelamento genérico e pedido claro de segunda via", () => {
+  for (const text of ["Não reconheço essa cobrança", "Não sou mais cliente, chegou um boleto", "Por que estão me cobrando?", "Me cobraram duas vezes"]) assert.equal(isBillingDispute(text), true, text);
+  for (const text of ["Quero pagar minha fatura", "Quero o Pix", "Qual é o vencimento do meu boleto?", "Se eu cancelar, como funciona a fatura?"]) assert.equal(isBillingDispute(text), false, text);
 });

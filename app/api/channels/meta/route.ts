@@ -1,3 +1,4 @@
+import { isBillingDispute } from "@/lib/platform/billing-dispute";
 import { DbConversationDelivery } from "@/lib/platform/conversation-delivery-service";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
@@ -159,7 +160,8 @@ export async function POST(request: Request) {
       }
     }
     const correlationId = randomUUID();
-    if (message.kind === "text" && ownerFinancePilotTraffic(process.env, message)) {
+    const billingReview = message.kind === "text" && isBillingDispute(message.text);
+    if (!billingReview && message.kind === "text" && ownerFinancePilotTraffic(process.env, message)) {
       const pilotPlan = planOwnerFinancePilot(message.text);
       const pilot = ownerFinancePilotScope(process.env, message, sendConfig?.phoneNumberId);
       // A selected pilot message with missing/stale proof cannot fall through
@@ -244,10 +246,10 @@ export async function POST(request: Request) {
     // Cliente agressivo ou ameaçando fica sempre na faixa protegida; cumprimento, "sem internet" e o piloto de
     // perguntas fixas só enquanto a chave estiver ligada (padrão). Desligada, eles seguem o caminho normal da IA.
     const publicLane = protectedLaneEnabled(process.env);
-    const baselineProtected = message.kind === "text" && Boolean(
+    const baselineProtected = !billingReview && message.kind === "text" && Boolean(
       currentTechnicalComplaint(message.text) || (publicLane && (publicGreeting(message.text) || publicTechnicalQuestion(message.text))),
     );
-    const pilotCandidate = publicLane && matchesProtectedTechnicalConversation(message.text, isOptIn(message.text) || isOptOut(message.text), release);
+    const pilotCandidate = !billingReview && publicLane && matchesProtectedTechnicalConversation(message.text, isOptIn(message.text) || isOptOut(message.text), release);
     if (baselineProtected || pilotCandidate) {
       // Handle bounded current openings/reports before inherited intent and any
       // IXC lookup. Actual conversation ownership is checked regardless of ticket age.
@@ -301,7 +303,7 @@ export async function POST(request: Request) {
     // - às boas-vindas, até 3 dias depois, qualquer fala: pergunta ganha uma resposta com o aviso da OS, e depois a IA fica quieta.
     // Pedido de verdade depois do aniversário ou da pesquisa segue o caminho normal, com protocolo.
     const dispatch = message.kind === "text" ? await dispatchContext(channel, tickets, message.phone, message.messageId) : undefined;
-    const afterDispatch = dispatch && (dispatch.kind === "welcome" || isCourtesyAfterDispatch(message.text)) ? dispatch.kind : undefined;
+    const afterDispatch = !billingReview && dispatch && (dispatch.kind === "welcome" || isCourtesyAfterDispatch(message.text)) ? dispatch.kind : undefined;
     const triage = afterDispatch ? undefined : await startTriage(tickets, {
       offHours: offHours && botSpeaks,
       // Modo autônomo: o diagnóstico vira dado para a IA conduzir o suporte, antes da resposta.

@@ -65,6 +65,10 @@ export function doubtBotConfigFromEnv(env: Record<string, string | undefined> = 
  */
 const ACTION_CLAIM = /\b(já|acabei de|foi|foram)\s+(abri|abriu|aberto|aberta|gerei|gerou|gerado|gerada|enviei|enviou|enviado|enviada|cancelei|cancelou|cancelado|cancelada|desbloqueei|desbloqueou|desbloqueado|agendei|agendou|agendado|agendada|registrei|registrou|criei|criou|criado|criada|alterei|alterou|alterado|alterada|renegociei|renegociou|renegociado|renegociada|liberei|liberou|liberado|liberada)\b|\b(abri|gerei|enviei|cancelei|desbloqueei|agendei|criei|renegociei|liberei)\s+(o|a|um|uma|seu|sua|os|as)\b/i;
 
+// Naturalidade não permite se apresentar como uma pessoa. Mantém respostas honestas
+// ("não sou humana" / "sou a assistente virtual") e orientações sobre a equipe.
+const HUMAN_IMPERSONATION = /(?:^|[.!?]\s*|[,;:]\s*)(?:sim,?\s*)?(?:eu\s+)?sou\s+(?:(?:um|uma|o|a)\s+)?(?:pessoa\s+(?:de verdade|real)|human[oa]|atendente\s+human[oa])(?=$|[\s,.!?;:])/i;
+
 export type BotAnswerCheck = { ok: true; text: string } | { ok: false; reason: string };
 
 export function checkBotAnswer(raw: unknown): BotAnswerCheck {
@@ -76,6 +80,7 @@ export function checkBotAnswer(raw: unknown): BotAnswerCheck {
   if (containsHomologationText(text)) return { ok: false, reason: "O texto menciona homologação, simulação ou dado fictício." };
   if (sanitizeHandoffText(text) !== text) return { ok: false, reason: "O texto traz e-mail, CPF ou telefone." };
   if (/https?:\/\/|www\./i.test(text)) return { ok: false, reason: "O texto traz link; a base não é lida por link no robô." };
+  if (HUMAN_IMPERSONATION.test(text)) return { ok: false, reason: "O texto se apresenta como uma pessoa." };
   if (ACTION_CLAIM.test(text)) return { ok: false, reason: "O texto afirma uma ação já executada, que o robô não executa." };
   return { ok: true, text };
 }
