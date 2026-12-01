@@ -225,6 +225,13 @@
       "when": 1795703830327,
       "tag": "0031_kb_planos_valores",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796152925014,
+      "tag": "0032_awesome_kylun",
+      "breakpoints": true
     }
   ]
 }

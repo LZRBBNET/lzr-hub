@@ -14,7 +14,9 @@ import { parseMetaMessages, parseMetaStatuses, parseMetaWebhook, signatureIsVali
 import { DbConversationStateRepository, botMayReplyNow } from "@/lib/platform/conversation-state-service";
 import { DbReplyRepository } from "@/lib/platform/attendant-reply-service";
 import { metaAutoReplyOptions, metaAutoReplySender } from "@/lib/platform/meta-auto-reply-service";
-import { metaSendConfigFromEnv, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+import { metaSendConfigFromEnv, sendContactCard, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+import { DbBillingApologyRepository, notifyRedirect } from "@/lib/platform/billing-apology-service";
+import type { MetaInbound } from "@/lib/integrations/meta/webhook-parser";
 import { downloadMetaMedia } from "@/lib/integrations/meta/media";
 import { AUDIO_REPLY, STICKER_GREETING, mediaReply } from "@/lib/platform/media-reply-shared";
 import { transcribeAudio, transcriptionConfigFromEnv } from "@/lib/integrations/openai/transcription";
@@ -159,6 +161,10 @@ export async function POST(request: Request) {
       }
     }
     const correlationId = randomUUID();
+    // Quem recebeu a cobrança indevida de 01/12: na próxima fala, desculpas e o cartão da atendente da cidade; depois,
+    // silêncio da IA (as falas ficam guardadas). Antes de qualquer outro caminho: a IA não atende esses números.
+    const redirected = await billingRedirectTurn(db, channel, sendConfig, message, storedText, correlationId).catch(() => undefined);
+    if (redirected) { results.push(redirected); continue; }
     if (message.kind === "text" && ownerFinancePilotTraffic(process.env, message)) {
       const pilotPlan = planOwnerFinancePilot(message.text);
       const pilot = ownerFinancePilotScope(process.env, message, sendConfig?.phoneNumberId);
@@ -470,4 +476,35 @@ async function dispatchContext(channel: D1ChannelRepository, tickets: DbTicketRe
     return { kind, answered: after.some((row) => row.role === "agent" && row.content.includes(WELCOME_OS_FOOTER)) };
   }
   return after.length ? undefined : { kind, answered: false };
+}
+
+/**
+ * Número da lista da cobrança indevida de 01/12 (`ai_redirects`, ainda no prazo): a fala fica guardada; na primeira,
+ * sai o aviso com desculpas e o cartão da atendente da cidade. A IA não responde. `undefined` = número fora da lista.
+ */
+async function billingRedirectTurn(db: unknown, channel: D1ChannelRepository, sendConfig: ReturnType<typeof metaSendConfigFromEnv>, message: MetaInbound, storedText: string | undefined, correlationId: string) {
+  const repository = new DbBillingApologyRepository(db);
+  const row = await repository.active(message.phone, new Date().toISOString());
+  if (!row) return undefined;
+  const done = await channel.findIdempotent(message.messageId);
+  if (done) return done;
+  const content = storedText ?? (message.kind === "text" && message.text ? message.text : `[${message.kind} recebido]`);
+  await channel.saveMessages(CHANNEL_NAME, message.phone, [{ role: "customer", content, correlationId, externalMessageId: message.messageId }]);
+  let status = "redirect_held";
+  if (!row.notifiedAt && sendConfig) {
+    const result = await notifyRedirect({
+      repository, provider: getIxcRuntime().provider, correlationId,
+      sendText: (to, text) => sendTextMessage(sendConfig, { to, text }),
+      sendCard: (to, attendant) => sendContactCard(sendConfig, { to, name: attendant.attendantName, phone: attendant.phone, company: `BB NET ${attendant.cityName}` }),
+      record: (to, messages) => channel.saveMessages(CHANNEL_NAME, to, messages.map((sent) => ({ role: "agent" as const, content: sent.content, sentBy: "ia", correlationId: "desculpas:cobranca", externalMessageId: sent.messageId }))),
+    }, row, message.phone);
+    status = result.sent ? "redirect_notified" : "redirect_failed";
+    await logUnauthenticatedAction({
+      action: "whatsapp.billing_apology", entity: `conversation:${message.phone}`, result: result.sent ? "ok" : "failed", correlationId, actorNotApplicable: true,
+      reason: result.sent ? `Aviso de desculpas da cobrança de 01/12 enviado${result.card ? ", com o cartão da atendente da cidade" : ", sem cartão (cidade sem atendente cadastrada)"}.` : `Aviso de desculpas não saiu: ${result.reason ?? "motivo não informado"}.`,
+    }).catch(() => undefined);
+  }
+  const response = { response: null, autoReply: false, status, handoff: false, correlationId };
+  await channel.saveIdempotency(message.messageId, CHANNEL_NAME, message.phone, response);
+  return response;
 }

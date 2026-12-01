@@ -128,6 +128,32 @@ export async function sendTextMessage(config: MetaSendConfig, input: { to: strin
 }
 
 /**
+ * Cartão de contato (o "contato" do WhatsApp): o cliente toca e já salva ou chama. Só dentro da janela de 24 horas,
+ * como o texto livre. `phone` só com dígitos, com o 55.
+ */
+export async function sendContactCard(config: MetaSendConfig, input: { to: string; name: string; phone: string; company: string }): Promise<SendResult> {
+  const digits = input.phone.replace(/\D/g, "");
+  const result = await post(config, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: input.to,
+    type: "contacts",
+    contacts: [{
+      name: { formatted_name: input.name, first_name: input.name.split(" ")[0] ?? input.name },
+      org: { company: input.company },
+      phones: [{ phone: `+${digits}`, type: "WORK", wa_id: digits }],
+    }],
+  });
+  if ("failure" in result) return result.failure;
+  const body = result.body as GraphError & { messages?: Array<{ id?: string }> };
+  if (result.status >= 200 && result.status < 300) {
+    const messageId = body.messages?.[0]?.id;
+    return messageId ? { ok: true, messageId } : { ok: false, kind: "rejected", reason: "A Meta respondeu sem identificar a mensagem enviada." };
+  }
+  return failureFrom(result.status, body);
+}
+
+/**
  * Modelo aprovado (template): o único jeito de a BBNET falar primeiro, fora da janela de 24
  * horas. Os parâmetros são o texto de cada variável do corpo, na ordem. Botão de resposta rápida
  * não precisa de parâmetro: o toque chega ao webhook como a fala do cliente.
