@@ -38,7 +38,8 @@ export type SendFailureKind =
   | "rejected";
 
 export type SendResult =
-  | { ok: true; messageId: string }
+  /** `waId`: o número como o WhatsApp o reconhece (pode vir sem o nono dígito) — é por ele que a resposta chega. */
+  | { ok: true; messageId: string; waId?: string }
   | { ok: false; kind: SendFailureKind; reason: string; metaCode?: number };
 
 interface GraphError { error?: { message?: string; code?: number; error_subcode?: number; type?: string } }
@@ -147,10 +148,11 @@ export async function sendTemplateMessage(
     },
   });
   if ("failure" in result) return result.failure;
-  const body = result.body as GraphError & { messages?: Array<{ id?: string }> };
+  const body = result.body as GraphError & { messages?: Array<{ id?: string }>; contacts?: Array<{ wa_id?: string }> };
   if (result.status >= 200 && result.status < 300) {
     const messageId = body.messages?.[0]?.id;
-    return messageId ? { ok: true, messageId } : { ok: false, kind: "rejected", reason: "A Meta respondeu sem identificar a mensagem enviada." };
+    const waId = body.contacts?.[0]?.wa_id;
+    return messageId ? { ok: true, messageId, ...(waId ? { waId } : {}) } : { ok: false, kind: "rejected", reason: "A Meta respondeu sem identificar a mensagem enviada." };
   }
   return failureFrom(result.status, body);
 }

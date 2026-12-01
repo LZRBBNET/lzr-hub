@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_GRAPH_VERSION, markAsRead, metaSendConfigFromEnv, sendTextMessage } from "../lib/integrations/meta/cloud-client.ts";
+import { DEFAULT_GRAPH_VERSION, markAsRead, metaSendConfigFromEnv, sendTemplateMessage, sendTextMessage } from "../lib/integrations/meta/cloud-client.ts";
 
 const ok = (body) => ({ status: 200, json: async () => body });
 const erro = (status, error) => ({ status, json: async () => ({ error }) });
@@ -77,4 +77,12 @@ test("marcar como lida usa o mesmo endpoint e só é sucesso com 2xx", async () 
   assert.deepEqual(corpo, { messaging_product: "whatsapp", status: "read", message_id: "wamid.IN" });
   assert.equal(await markAsRead(config(async () => erro(400, { code: 100, message: "x" })), "wamid.IN"), false);
   assert.equal(await markAsRead(config(async () => { throw new Error("x"); }), "wamid.IN"), false);
+});
+
+test("modelo devolve também o número como o WhatsApp o reconhece (wa_id), que pode vir sem o nono dígito", async () => {
+  const input = { to: "5579998422285", name: "bbnet_boas_vindas_cadastro_v1", language: "pt_BR", bodyParams: ["Ana"] };
+  const com = await sendTemplateMessage(config(async () => ok({ contacts: [{ input: "5579998422285", wa_id: "557998422285" }], messages: [{ id: "wamid.T" }] })), input);
+  assert.deepEqual(com, { ok: true, messageId: "wamid.T", waId: "557998422285" });
+  const sem = await sendTemplateMessage(config(async () => ok({ messages: [{ id: "wamid.U" }] })), input);
+  assert.deepEqual(sem, { ok: true, messageId: "wamid.U" });
 });
