@@ -164,7 +164,7 @@ export interface OutboundRunOptions {
    */
   onlyTo?: ReadonlySet<string>;
   /** A mensagem que saiu também entra na conversa (Atendimentos), para o atendente e a IA verem o que o cliente recebeu. */
-  onSent?: (input: { phone: string; text: string; messageId: string | null; kind: string }) => Promise<void>;
+  onSent?: (input: { phone: string; waId?: string; text: string; messageId: string | null; kind: string }) => Promise<void>;
 }
 
 export interface OutboundReport {
@@ -202,7 +202,7 @@ async function deliverAll(options: OutboundRunOptions, report: OutboundReport, s
     await options.repository.finish(entry, result.ok ? "sent" : "failed", result.ok ? result.messageId : null, result.ok ? null : result.reason.slice(0, 240)).catch(() => undefined);
     if (result.ok) {
       stats.sent++; report.sent++; budget.left--;
-      await options.onSent?.({ phone: canonicalPhone(phone), text: renderTemplate(template.body, delivery.params), messageId: result.messageId ?? null, kind: delivery.kind }).catch(() => undefined);
+      await options.onSent?.({ phone: canonicalPhone(phone), waId: result.waId, text: renderTemplate(template.body, delivery.params), messageId: result.messageId ?? null, kind: delivery.kind }).catch(() => undefined);
       continue;
     }
     bump(stats.skipped, `meta_${result.kind}`);

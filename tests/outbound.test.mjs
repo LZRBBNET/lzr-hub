@@ -252,3 +252,17 @@ test("aniversário: no dia, uma vez por ano por cliente, modelo de marketing com
   assert.deepEqual(enviados.map((item) => [item.name, item.bodyParams]), [["bbnet_aniversario_v1", ["Ana"]]], "a segunda rodada do dia não repete");
   assert.equal(TEMPLATES.birthday.category, "MARKETING");
 });
+
+test("boas-vindas entram na conversa pelo número que a Meta devolve (wa_id), onde a resposta do cliente vai chegar", async () => {
+  const novos = [contato("21801", { name: "DAVID TELES", createdAt: "2026-11-18 09:30:00" })];
+  const { run } = welcomeCenario(novos);
+  const gravadas = [];
+  const send = async () => ({ ok: true, messageId: "wamid.W", waId: "557998422285" });
+  await run({ send, onSent: async (input) => { gravadas.push(input); } });
+  await run({ send, onSent: async (input) => { gravadas.push(input); } });
+  assert.equal(gravadas.length, 1);
+  assert.equal(gravadas[0].kind, "welcome");
+  assert.equal(gravadas[0].waId, "557998422285");
+  assert.equal(gravadas[0].messageId, "wamid.W");
+  assert.match(gravadas[0].text, /^Olá, David!/);
+});
