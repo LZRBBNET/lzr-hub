@@ -484,24 +484,35 @@ export class IxcReadonlyProvider {
    * paralelo, contra as ~15 do `getSnapshot` — que traz pagamentos e plano que o
    * diagnóstico não usa, e o limite por minuto do IXC é de todo o processo.
    */
+  /**
+   * Tudo do serviço do cliente para o "sem internet" (Vinícius, 01/12: "analise por completo tudo sobre o cliente no
+   * IXC"). Antes lia 5 contratos e 5 logins: cadastro com mais pontos pegava o errado. Agora lê todos (até 50), e o
+   * sinal da fibra de cada login de contrato ativo (até 3). `online` do IXC tem TRÊS valores — S, N e **SS**, que é
+   * login sem sessão nenhuma registrada (sem data de conexão, sem IP; medido em 01/12: 2.591 logins). SS conta como
+   * desconectado e nunca conectado — antes virava "o IXC não informou", e a IA ficava sem diagnóstico.
+   */
   async getServiceDiagnosis(customerId:string,correlationId:string):Promise<IxcServiceDiagnosisData>{
     this.guard.assertCustomer(customerId);
     const [logins,contracts,orders]=await Promise.all([
-      this.read("getConnection",endpoints.getConnection,"id_cliente",customerId,correlationId,5),
-      this.read("listContracts",endpoints.listContracts,"id_cliente",customerId,correlationId,5),
+      this.read("getConnection",endpoints.getConnection,"id_cliente",customerId,correlationId,50,customerId,{sortname:"radusuarios.id",sortorder:"desc"}),
+      this.read("listContracts",endpoints.listContracts,"id_cliente",customerId,correlationId,50,customerId,{sortname:"cliente_contrato.id",sortorder:"desc"}),
       this.read("listServiceOrders",endpoints.listServiceOrders,"id_cliente",customerId,correlationId,20,customerId,{sortname:"su_oss_chamado.data_abertura",sortorder:"desc"}),
     ]);
     const text=(raw:Record<string,unknown>,key:string)=>{const value=String(raw[key]??"").trim();return value&&!value.startsWith("0000-00-00")?value:undefined;};
-    // Sinal óptico da ONU do login principal: é o que separa "problema na casa" de "problema na rede".
-    // Quarta consulta, só depois de saber o login. Falhar aqui não derruba o diagnóstico: fica sem sinal.
+    const own=(raw:Record<string,unknown>)=>String(raw.id_cliente??customerId)===customerId;
+    const activeContracts=new Set(contracts.filter((raw)=>own(raw)&&raw.status==="A").map((raw)=>String(raw.id??"")));
+    // Sinal óptico da ONU: é o que separa "problema na casa" de "problema na rede". Dos logins dos contratos ativos
+    // (os que podem estar sem internet), até 3; sem contrato ativo, o login mais novo. Falha aqui não derruba o diagnóstico.
+    const candidates=logins.filter((raw)=>own(raw)&&activeContracts.has(String(raw.id_contrato??""))).slice(0,3);
+    const fiberLogins=(candidates.length?candidates:logins.slice(0,1)).map((raw)=>String(raw.id??"")).filter(Boolean);
+    const fiber=(await Promise.all(fiberLogins.map((loginId)=>this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId)
+      .then((rows)=>rows.map((raw)=>({...raw,id_login:raw.id_login??loginId}))).catch(()=>[])))).flat();
     // "0.00" é o IXC sem leitura (ONU desligada ou sem fibra), não um sinal perfeito.
-    const loginId=String(logins[0]?.id??"");
-    const fiber=loginId?await this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId).catch(()=>[]):[];
     const dbm=(raw:Record<string,unknown>,key:string)=>{const value=Number(String(raw[key]??"").replace(",","."));return Number.isFinite(value)&&value!==0?value:null;};
     return {
-      fiber:fiber.map((raw)=>({loginId:String(raw.id_login??loginId),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal")})),
-      logins:logins.map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"?false:null,lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
-      contracts:contracts.map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S"})),
+      fiber:fiber.map((raw)=>({loginId:String(raw.id_login),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal")})),
+      logins:logins.filter(own).map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null,neverConnected:raw.online==="SS"||(!text(raw,"ultima_conexao_inicial")&&raw.online!=="S"),active:raw.ativo!=="N",lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
+      contracts:contracts.filter(own).map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S"})),
       // "F" é finalizada; o resto ainda está na fila de alguém.
       openServiceOrders:orders.filter((raw)=>String(raw.status??"")!=="F").map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),subjectId:text(raw,"id_assunto"),openedAt:text(raw,"data_abertura")})),
     };
@@ -757,7 +768,7 @@ export class IxcReadonlyProvider {
     if(!/^[1-9]\d{0,31}$/.test(contractId))throw new IxcReadonlyError("IXC_CONTRACT_UNCONFIRMED");
     const page=await this.readPage("getConnection",endpoints.getConnection,"id_cliente",customerId,correlationId,20,customerId,
       {oper:"=",gridParam:[{TB:"radusuarios.id_contrato",OP:"=",P:contractId}]});
-    const logins=page.records.filter((raw)=>String(raw.id_contrato)===contractId).map((raw)=>({id:String(raw.id??""),online:raw.online==="S"?true:raw.online==="N"?false:null})).filter((login)=>login.id);
+    const logins=page.records.filter((raw)=>String(raw.id_contrato)===contractId).map((raw)=>({id:String(raw.id??""),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null})).filter((login)=>login.id);
     return {logins,complete:page.coverage.complete&&page.coverage.total===page.records.length&&logins.length===page.records.length};
   }
   /**

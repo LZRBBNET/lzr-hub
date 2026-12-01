@@ -725,7 +725,7 @@ function InvoiceBlock({ ticket, onUse }: { ticket:TicketSummary; onUse?:(text:st
     </>}
   </div>;
 }
-const VERDICT_TONE: Record<DiagnosisVerdict, "ok"|"warn"|"bad"|"neutral"> = { blocked: "bad", offline: "warn", online: "ok", unknown: "neutral" };
+const VERDICT_TONE: Record<DiagnosisVerdict, "ok"|"warn"|"bad"|"neutral"> = { blocked: "bad", not_active: "warn", offline: "warn", online: "ok", unknown: "neutral" };
 
 function IxcPanel({ match }: { match:IxcMatch|null }) {
   return <section className="details-section">

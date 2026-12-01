@@ -46,7 +46,7 @@ export interface IxcServiceOrderDto { id:string; customerId:string; contractId?:
  * `online` nulo = o IXC não disse.
  */
 export interface IxcServiceDiagnosisData {
-  logins: Array<{ id:string; contractId?:string; online:boolean|null; lastConnectedAt?:string; lastDisconnectedAt?:string; disconnectReason?:string; neighborhood?:string }>;
+  logins: Array<{ id:string; contractId?:string; online:boolean|null; neverConnected?:boolean; active?:boolean; lastConnectedAt?:string; lastDisconnectedAt?:string; disconnectReason?:string; neighborhood?:string }>;
   contracts: Array<{ id:string; status:string; internetStatus:string; trustUnlockActive:boolean }>;
   openServiceOrders: Array<{ id:string; status:string; subjectId?:string; openedAt?:string }>;
   /** Sinal recebido/enviado pela ONU, em dBm; `null` = o IXC não tem leitura (ONU desligada ou sem fibra). */
