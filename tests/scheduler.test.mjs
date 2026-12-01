@@ -20,10 +20,10 @@ test("relógio: boas-vindas e pesquisa a cada 15 min (7, 22, 37, 52), avisos de 
 });
 
 test("relógio: cobrança de hora em hora 9h–17h, segunda a sábado; auditoria de contratos aos 30 min, 7h–20h", () => {
-  assert.deepEqual(names("2026-12-01T12:00:00Z"), ["network", "billing"], "terça 9h");
-  assert.deepEqual(names("2026-12-05T20:00:00Z"), ["network", "billing"], "sábado 17h");
+  assert.deepEqual(names("2026-12-01T12:00:00Z"), ["network"], "terça 9h: cobrança suspensa");
+  assert.deepEqual(names("2026-12-05T20:00:00Z"), ["network"], "sábado 17h: cobrança suspensa");
   assert.deepEqual(names("2026-12-05T21:00:00Z"), ["network"], "sábado 18h: sem cobrança");
-  assert.deepEqual(names("2026-12-05T12:00:00Z").includes("billing"), true);
+  assert.deepEqual(names("2026-12-05T12:00:00Z").includes("billing"), false);
   assert.deepEqual(names("2026-12-06T12:00:00Z"), ["network"], "domingo: sem cobrança");
   assert.deepEqual(names("2026-12-01T10:30:00Z"), ["contracts"], "07h30");
   assert.deepEqual(names("2026-12-01T23:30:00Z"), ["network", "contracts"], "20h30");

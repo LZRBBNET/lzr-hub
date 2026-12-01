@@ -113,6 +113,9 @@ export async function POST(request: Request) {
   }
   const flag = process.env[JOBS[job].flag] === "true";
   if (!dryRun && !flag) return NextResponse.json({ job, skipped: `${JOBS[job].flag} desligada` });
+  // Cobrança suspensa pelo Vinícius (01/12): "CANCELA A FILA ESTÁ COBRANDO OS CLIENTES". Trava no código, por cima da
+  // flag, até decisão explícita de voltar — tirar esta linha é o que religa.
+  if (!dryRun && job === "billing") return NextResponse.json({ job, skipped: "cobrança suspensa no código" });
 
   const provider = getIxcRuntime().provider;
   if (!provider) return NextResponse.json({ error: "IXC indisponível" }, { status: 503 });

@@ -33,7 +33,7 @@ export function dueJobs(at) {
   const day = hour >= 8 && hour <= 20;
   if (day && minute % 15 === 0) jobs.push({ route: "outbound", job: "network" });
   if (day && minute % 15 === 7) jobs.push({ route: "outbound", job: "welcome" }, { route: "outbound", job: "survey" });
-  if (minute === 0 && hour >= 9 && hour <= 17 && weekday >= 1 && weekday <= 6) jobs.push({ route: "outbound", job: "billing" });
+  // Cobrança suspensa (01/12): o relógio não chama mais a rodada de cobrança.
   if (minute === 30 && hour >= 7 && hour <= 20) jobs.push({ route: "contracts" });
   // Aniversário: às 09h10 e, de reserva, às 14h10 (o ledger não repete quem já recebeu no ano).
   if (minute === 10 && (hour === 9 || hour === 14)) jobs.push({ route: "outbound", job: "birthday" });
