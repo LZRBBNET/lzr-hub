@@ -692,3 +692,30 @@ test("pergunta depois das boas-vindas: responde com o aviso da OS no fim, uma ve
   const rows = await historico();
   assert.equal(rows.at(-1).role, "customer", "a fala ficou guardada para a equipe");
 });
+
+// Conversa do David (30/11): cliente em CAIXA ALTA, "O TECNICO NÃO SOU EU NÃO", e a IA perguntou do fio de novo.
+// Regra do Vinícius (01/12): cliente se alterou → nunca repetir a pergunta, e já gerar a OS.
+test("cliente irritado no pedido técnico: a IA para de perguntar e abre a OS na hora", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "301900", detail: "ok" }; };
+  const teimoso = async () => ({ answer: "Certo. O fio que vem da rua até a sua casa está inteiro ou está solto/rompido?", state: "ongoing" });
+  const { receber, textos } = await montar({ n8n: teimoso, lookup: async () => ({ id: "21855" }), serviceOrder });
+  await receber("estou sem internet");
+  assert.equal(pedidos.length, 0);
+  await receber("ESTÁ TUDO SEM FUNCIONAR, E PRECISO QUE ALGUEM VENHA AQUI");
+  assert.equal(pedidos.length, 1, "a OS sai sem mais perguntas");
+  assert.match(pedidos[0].summary, /Precisa subir em poste ou telhado: não sei/);
+  assert.match(textos().at(-1), /me desculpa pelas perguntas/);
+  assert.match(textos().at(-1), /ordem de serviço nº 301900/);
+  assert.doesNotMatch(textos().at(-1), /fio que vem da rua/);
+});
+
+test("a IA não repete a pergunta que já fez no pedido técnico: fecha o pedido", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "301901", detail: "ok" }; };
+  const teimoso = async () => ({ answer: "Tudo bem. Você sabe se o fio que vem da rua até a casa está inteiro, solto ou rompido?", state: "ongoing" });
+  const { receber } = await montar({ n8n: teimoso, lookup: async () => ({ id: "21855" }), serviceOrder });
+  await receber("minha internet caiu");
+  await receber("não sei");
+  assert.equal(pedidos.length, 1, "a segunda vez da mesma pergunta vira pedido fechado");
+});
