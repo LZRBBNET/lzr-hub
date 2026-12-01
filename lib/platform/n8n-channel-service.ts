@@ -15,7 +15,7 @@ import { sanitizeHandoffText } from "../agent/handoff.ts";
 import type { ChatMessage, Intent } from "../agent/types.ts";
 import { appVersion } from "../runtime/app-version.ts";
 import { traceAgentResult } from "../observability/trace-agent-result.ts";
-import { type ReplyOverrides } from "./reply-templates-shared.ts";
+import { DISPATCH_QUESTION_REPLY, type ReplyOverrides } from "./reply-templates-shared.ts";
 import { AI_AGENT_SENDER, AI_SENDER, isAiSender } from "./conversation-state-shared.ts";
 import { AI_LIMIT_TEXT, aiReplyLimit } from "./ai-usage-limit-shared.ts";
 import { maskDocuments } from "./invoice-self-service-shared.ts";
@@ -113,6 +113,8 @@ export interface ChannelOptions {
    * atendimento aberto. Resposta de cortesia a ela ganha cortesia, sem atendimento e sem protocolo.
    */
   afterDispatch?: string;
+  /** A fala é resposta automática de outra empresa ("Fulana agradece seu contato"): guarda, sem responder. */
+  automatedSender?: boolean;
   /** Depois das boas-vindas a IA já respondeu uma pergunta (com o aviso da OS): as próximas falas ficam para a equipe, sem resposta. */
   afterDispatchAnswered?: boolean;
   /** Injected clock for deterministic local courtesy; no session reset. */
@@ -194,6 +196,23 @@ export const isFarewell = (text: string) => THANKS.test(text.trim()) || ACK.test
 const DISPATCH_EXTRA = /^(am[eé]m|igualmente|que bom|muito bom|legal|top|eba|oba|maravilha|amei|gratid[aã]o|bom dia|boa tarde|boa noite)\b[^?]{0,40}$/i;
 const EMOJI_ONLY = /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200d\ufe0f\s!.]+$/u;
 const REQUEST_WORDS = /\b(internet|net|wi-?fi|sinal|lent|caiu|cai|queda|sem\b|n[aã]o\b|fatura|boleto|pix|pagar|pagamento|ajuda|problema|t[eé]cnico|plano|cancel|senha|roteador|atendente|preciso|quero|como|quando|qual)/i;
+/**
+ * Resposta automática de outra empresa (WhatsApp Business de comércio, consultório): o número do cliente é de um
+ * negócio, e o aviso da BBNET disparou a saudação dele. Só frases típicas dessas saudações, e com tamanho de
+ * saudação — "obrigado" de gente não cai aqui.
+ */
+const AUTOMATED_REPLY = /(agradece (o |a |pelo |seu |sua )?(seu )?contato|agradecemos (o |seu |pelo )?contato|obrigad[oa] por entrar em contato|^hor[aá]rio de (atendimento|funcionamento)|deixe sua mensagem|responderemos (assim que|o mais r[aá]pido|em breve)|em breve (retornaremos|responderemos|entraremos em contato)|mensagem autom[aá]tica|resposta autom[aá]tica|no momento n[aã]o (estamos|podemos|conseguimos) (dispon[ií]ve(l|is)|atender|responder)|fora do (nosso )?hor[aá]rio de (atendimento|funcionamento)|como podemos (te )?ajudar\?\s*$)/i;
+/** "O que é isso?", "Quem é?", "Não entendi" logo depois de um aviso nosso: a pessoa quer saber de onde veio a mensagem. */
+export function isDispatchQuestion(text: string): boolean {
+  const value = text.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  return value.length <= 40 && /^(o ?que (e|eh|seria) (isso|isto|essa mensagem|essa)|que (mensagem|fatura|cobranca|isso) (e|eh) (essa|esta|essa ai)|quem (e|eh|fala|esta falando)|quem e voce|nao entendi( nada)?|como assim|oi\?+|\?+)[\s?!.]*$/.test(value);
+}
+
+export function isAutomatedReply(text: string): boolean {
+  const value = text.trim();
+  return value.length >= 20 && value.length <= 600 && AUTOMATED_REPLY.test(value);
+}
+
 export function isCourtesyAfterDispatch(text: string): boolean {
   const value = text.trim();
   // "Obrigado, BB NET!" é agradecimento: o nome da empresa não é a "net" de "sem net".
@@ -217,8 +236,8 @@ export const dispatchCourtesy = (kind: string) => DISPATCH_COURTESY[kind] ?? "Co
 
 export function courtesyReply(text: string): string | undefined {
   const value = text.trim();
-  if (THANKS.test(value)) return "Por nada! Se precisar de mais alguma coisa, é só chamar por aqui.";
-  if (ACK.test(value)) return "Combinado! Se precisar de mais alguma coisa, é só me chamar.";
+  if (THANKS.test(value)) return "Por nada, foi um prazer! 💚 Se precisar de mais alguma coisa, é só chamar por aqui.";
+  if (ACK.test(value)) return "Combinado! 😊 Se precisar de mais alguma coisa, é só me chamar.";
   return undefined;
 }
 
@@ -426,7 +445,7 @@ export async function processChannelMessage(
   if (greeting && agentMode(options)) {
     const daypart = explicitSupportDaypart(greeting);
     const opened = daypart ? daypart.charAt(0).toUpperCase() + daypart.slice(1) : "Olá";
-    return currentTurnClarification(repository, input, metrics, options, `${opened}! Aqui é o suporte da BBNET. Como posso ajudar?`);
+    return currentTurnClarification(repository, input, metrics, options, `${opened}! Aqui é o suporte da BBNET 😊 Como posso te ajudar?`);
   }
   if (emergency && explicitUnverifiedOrderFollowup(input.text))
     return processProtectedTechnicalTurn(repository, input, { ...emergency, reviewReason: "guard_unverified_os_followup" });
@@ -525,8 +544,15 @@ export async function processChannelMessage(
   const intercepted = await options.triage?.intercept?.(input.text, { autoReply: options.autoReply });
   if (intercepted) return triageTurn(repository, intercepted.storedCustomerText ? { ...input, storedText: intercepted.storedCustomerText } : input, metrics, options, intercepted, { intent: intercepted.intent, confidence: 1, source: "flow" });
 
-  // "Obrigado!" às boas-vindas não é atendimento: cortesia, sem protocolo (a rota nem abriu atendimento).
-  if (options.afterDispatch && agentMode(options) && isCourtesyAfterDispatch(input.text)) {
+  // Robô de outra empresa respondendo ao nosso aviso (01/12: "Horário de atendimento: …", "Licia agradece seu
+  // contato"): ganhava protocolo e resposta, e os dois robôs conversariam entre si. Guarda no histórico, sem responder.
+  if (options.automatedSender) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined });
+  // "Obrigado!" às boas-vindas não é atendimento: cortesia, sem protocolo (a rota nem abriu atendimento). Vale sempre
+  // que a IA fala — também fora do horário sem o modo autônomo, que antes mandava o menu inteiro a um "Óia que legal!!".
+  if (options.afterDispatch && options.autoReply && isDispatchQuestion(input.text)) {
+    return triageTurn(repository, input, metrics, options, { text: DISPATCH_QUESTION_REPLY, status: AUTO_REPLIED_STATUS, intent: "general_information", label: "Explicação do aviso enviado pela BBNET", handoff: false }, { intent: "general_information", confidence: 1, source: "flow" });
+  }
+  if (options.afterDispatch && options.autoReply && isCourtesyAfterDispatch(input.text)) {
     return triageTurn(repository, input, metrics, options, { text: dispatchCourtesy(options.afterDispatch), status: AUTO_REPLIED_STATUS, intent: "general_information", label: "Resposta de cortesia a mensagem enviada pela BBNET", handoff: false }, { intent: "general_information", confidence: 1, source: "flow" });
   }
   // Pergunta depois das boas-vindas: uma resposta com o aviso da OS; depois, silêncio (a equipe vê na fila). Sem protocolo.
@@ -663,7 +689,7 @@ const unrelatedAction = /\b(?:nao|nem)\s+(?:(?:quero|pode|precisa|tente)\s+)?(?:
  */
 const trustRequestPhrase = /\b(?:(?:pode|poderia|podem|poderiam|puder|puderem|consegue|conseguem|conseguiria|da pra|da para|tem como|teria como|tinha como|quero|queria|gostaria de|preciso|precisava|precisaria)\s+(?:me\s+)?(?:desbloquear|liberar|o desbloqueio|a liberacao|do desbloqueio|da liberacao|de liberacao|de desbloqueio|uma liberacao|um desbloqueio)|(?:libera|libere|desbloqueia|desbloqueie)\s+(?:pra mim|para mim|ai|aqui|a internet|minha internet|a minha|por favor|hoje|agora|em confianca|por confianca)|(?:liberar|liberacao|desbloquear|desbloqueio)\s+(?:por|de|em)\s+confianca)\b|^(?:me\s+)?(?:libera|libere|desbloqueia|desbloqueie)\b|\bme\s+(?:libera|libere|desbloqueia|desbloqueie)\b/;
 /** A pergunta que a IA faz quando a frase fala de liberação mas não é um pedido claro. O "sim" a ela vale como pedido. */
-export const TRUST_CONFIRM_QUESTION = "Só para confirmar: você quer que eu peça a liberação da sua internet em confiança? É só responder sim ou não.";
+export const TRUST_CONFIRM_QUESTION = "Só pra eu confirmar: você quer que eu peça a liberação da sua internet em confiança? É só responder sim ou não 😊";
 const confirmsTrust = /^(?:sim|isso|isso mesmo|quero|quero sim|pode|pode sim|pode ser|por favor|sim por favor|sim pode)[.! ]*$/;
 
 export function currentTrustRequest(text: string, rows: ChannelMessageRow[], now: number): boolean {

@@ -13,7 +13,7 @@ export const AI_REPLIES_PER_DAY = 150;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-export const AI_LIMIT_TEXT = "Recebi muitas mensagens em pouco tempo, então vou pausar as respostas automáticas por aqui. A equipe da BBNET vê sua conversa e continua o atendimento.";
+export const AI_LIMIT_TEXT = "Recebi muitas mensagens em pouco tempo, então vou dar uma pausa nas respostas automáticas. Fica tranquilo: a equipe da BBNET vê a sua conversa e continua com você por aqui 💚";
 
 export type AiLimit = { window: "hour" | "day"; count: number; noticeSent: boolean };
 
