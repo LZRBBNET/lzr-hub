@@ -104,7 +104,23 @@ export async function GET(request: Request) {
   return NextResponse.json({ error: "Verificação recusada" }, { status: 403 });
 }
 
+/**
+ * Erro no processamento do webhook virava 500 sem rastro (02/12: "estou sem internet" sem resposta e sem registro).
+ * Agora fica no log do servidor e na auditoria — sem o texto do cliente — e a Meta recebe o 500 e reentrega.
+ */
 export async function POST(request: Request) {
+  try {
+    return await handleWebhook(request);
+  } catch (error) {
+    const detail = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "erro desconhecido";
+    console.error("[meta-webhook] falha ao processar", error);
+    await logUnauthenticatedAction({ action: "whatsapp.inbound.failed", entity: "whatsapp", result: "failed", correlationId: randomUUID(), actorNotApplicable: true,
+      reason: `Falha ao processar mensagem do WhatsApp: ${detail}` }).catch(() => undefined);
+    return NextResponse.json({ error: "Falha ao processar" }, { status: 500 });
+  }
+}
+
+async function handleWebhook(request: Request) {
   if (!metaEnabled()) return NextResponse.json({ error: "Canal Meta desativado" }, { status: 503 });
   const appSecret = process.env.META_APP_SECRET?.trim();
   // Sem segredo não dá para verificar assinatura — e aceitar sem verificar
