@@ -15,7 +15,8 @@ import { parseMetaMessages, parseMetaStatuses, parseMetaWebhook, signatureIsVali
 import { DbConversationStateRepository, botMayReplyNow } from "@/lib/platform/conversation-state-service";
 import { DbReplyRepository } from "@/lib/platform/attendant-reply-service";
 import { metaAutoReplyOptions, metaAutoReplySender } from "@/lib/platform/meta-auto-reply-service";
-import { metaSendConfigFromEnv, sendContactCard, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+import { metaSendConfigFromEnv, sendContactCard, sendTemplateMessage, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+import { DbStaffNotifyRepository, notifyOsOpened } from "@/lib/platform/staff-notify-service";
 import { DbBillingApologyRepository, notifyRedirect } from "@/lib/platform/billing-apology-service";
 import type { MetaInbound } from "@/lib/integrations/meta/webhook-parser";
 import { downloadMetaMedia } from "@/lib/integrations/meta/media";
@@ -391,6 +392,18 @@ async function handleWebhook(request: Request) {
             action: "ixc.write.service_order_open", entity: `customer:${input.customerId}`, result: result.status, correlationId, actorNotApplicable: true,
             reason: `OS pela IA (modo autônomo${input.protocol ? `, protocolo ${input.protocol}` : ""}): ${result.detail}`,
           }).catch(() => undefined);
+        }
+        // OS nova aberta pela IA: aviso aos gerentes (Vinícius, 02/12), em segundo plano — não atrasa a resposta ao cliente.
+        if (result?.status === "success" && "orderId" in result && result.orderId && sendConfig) {
+          const orderId = result.orderId;
+          void notifyOsOpened({
+            recipients: new DbStaffNotifyRepository(db), ledger: new DbOutboundRepository(db),
+            send: (notice) => sendTemplateMessage(sendConfig, notice),
+            contact: async (customerId) => (await provider.listCustomerContacts([customerId], correlationId))[0],
+          }, { orderId, intent: input.intent, customerId: input.customerId, protocol: input.protocol }).then((report) => report.sent + report.failed > 0
+            ? logUnauthenticatedAction({ action: "whatsapp.staff.os_notice", entity: `customer:${input.customerId}`, result: report.failed ? "partial" : "ok", correlationId, actorNotApplicable: true,
+              reason: `Aviso aos gerentes da OS ${orderId} aberta pela IA: ${report.sent} enviado(s), ${report.failed} falha(s).` })
+            : undefined).catch(() => undefined);
         }
         return result;
       } : undefined,
