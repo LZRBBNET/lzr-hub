@@ -995,3 +995,34 @@ test("com a localização no atendimento, a OS leva o pin", async () => {
   assert.equal(pedidos.length, 1);
   assert.deepEqual({ latitude: pedidos[0].location.latitude, longitude: pedidos[0].location.longitude }, { latitude: -10.68, longitude: -37.42 });
 });
+
+test("regressão 20261202000100: relato de falta de internet em cadastro bloqueado continua no suporte", async () => {
+  for (const message of ["to sem internet", "Oi, tô sem internet", "minha internet caiu"]) {
+    const effects = [];
+    const { receber, textos, ticket } = await montar({
+      lookup: async () => ({ id: "71" }),
+      diagnose: async () => {
+        effects.push("ixc");
+        // Cadastro pode estar bloqueado sem o IXC conseguir provar o estado óptico.
+        return diagnoseConnection({
+          contracts: [{ id: "9", status: "A", internetStatus: "CA" }],
+          logins: [{ id: "1", contractId: "9", online: false }],
+          openServiceOrders: [],
+        }, []);
+      },
+      invoice: { sendData: true, lookup: {
+        documentOf: async () => { effects.push("cpf"); },
+        openInvoices: async () => { effects.push("fatura"); },
+      } },
+      serviceOrder: async () => { effects.push("os"); },
+      trustUnlock: async () => { effects.push("desbloqueio"); },
+    });
+    await receber(message);
+    assert.deepEqual(effects, ["ixc"]);
+    assert.doesNotMatch(textos()[0], /pix|cpf|pagando|volt[ae] na hora/i);
+    assert.match(textos()[0], /não consegui confirmar o sinal|suporte técnico/i);
+    assert.equal(ticket().stage, "handoff");
+    assert.equal(ticket().intent, "technical_no_connection");
+    assert.equal(ticket().selfService?.step, undefined);
+  }
+});
