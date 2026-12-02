@@ -2,6 +2,7 @@ import { MAX_VISIT_PILOT_CONTRACTS } from "./visit-address-pilot.ts";
 import { confirmVisitAddress, visitAddressCandidate, type VisitAddressProof, type VisitPin } from "./visit-address-shared.ts";
 import { NO_SIGNAL_LOCATION_TEXT } from "./location-shared.ts";
 import { servicePreferences } from "../agent/service-preferences.ts";
+import { analyzeIntent } from "../agent/pipeline.ts";
 import { promisesPayment } from "./support-reply.ts";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
@@ -832,7 +833,12 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
           return { text: "Só para eu confirmar: depois desses testes, a internet voltou ou continua sem funcionar?", status: "waiting_customer",
             intent: "technical_no_connection", label: "Confirmação dos testes de conexão", handoff: false };
       }
-      if (!trustState) return invoiceHooks.intercept?.(text, context);
+      if (!trustState) {
+        // Um relato técnico explícito não é resposta a um menu financeiro anterior.
+        const local = analyzeIntent(text);
+        if (local.intent === "technical_no_connection" && local.confidence >= 0.9) return undefined;
+        return invoiceHooks.intercept?.(text, context);
+      }
       if (!awaitingCpf(ticket)) return undefined;
       const found = extractDocument(text);
       if (!/^\s*[\d.\/ -]{11,22}\s*$/.test(text) && !found.digits) return undefined;
@@ -867,13 +873,20 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       const noInternet = classified.intent === "technical_no_connection" && ticket.stage !== "handoff";
       if (mode.verifiedNoConnectionFlow && mode.visitAddress && noInternet) return noConnection(false, context.text ?? "");
       if (!DIAGNOSABLE_INTENTS.has(classified.intent)) return undefined;
-      // Relê o IXC na hora (o diagnóstico guardado pode ser de outra fala do atendimento), no máximo a cada 10 min.
-      const stale = !ticket.diagnosis || !(at().valueOf() - Date.parse(ticket.diagnosis.at) <= 10 * 60_000);
-      const diagnosis = await diagnoseTicket(repository, ticket, classified.intent, diagnose, DIAGNOSIS_BUDGET_MS, !!mode.agent && noInternet && stale);
+      // Um relato de falta de conexão pede evidência do turno, não o diagnóstico de uma fala anterior.
+      const diagnosis = await diagnoseTicket(repository, ticket, classified.intent, diagnose, DIAGNOSIS_BUDGET_MS, !!mode.agent && noInternet);
       if (!diagnosis) return undefined;
       diagnosedNow = true;
       diagnosisNow = diagnosis;
       if (mode.internalDiagnosisOnly) return undefined;
+      if (noInternet && diagnosis.verdict === "blocked") {
+        // Bloqueio não prova perda de sinal nem autoriza abrir a segunda via. Mantém o caso
+        // no suporte até confirmar a causa, sem prometer restabelecimento após pagamento.
+        const intent = "technical_no_connection";
+        await repository.update(ticket.id, { stage: "handoff", intent, queue: queueForIntent(intent) });
+        return { text: "Não consegui confirmar o sinal no IXC. Encaminhei seu atendimento ao suporte técnico para conferir a conexão.",
+          status: "replied", intent, label: "Sinal inconclusivo em contrato bloqueado", handoff: true };
+      }
       // Modo autônomo: conexão ativa ou fora sem causa conhecida não encerra a conversa — a IA usa
       // o diagnóstico (sinal da fibra, login, luzes) para conduzir o suporte.
       // Sem sinal chegando na casa (Vinícius, 01/12): não adianta mexer no aparelho — a IA já avisa que manda a equipe
