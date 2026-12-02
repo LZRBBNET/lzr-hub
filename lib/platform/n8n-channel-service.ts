@@ -830,8 +830,15 @@ async function doubtBotTurn(
   question: string = input.text,
   agentInput?: { task: string; facts: string[]; rows: ChannelMessageRow[] },
 ): Promise<ChannelResponse | undefined> {
+  // A resposta à pergunta da visita (localização ou período, depois do "sinal não chega") não depende do modelo: com ele
+  // fora do ar ou dizendo "não sei", o cliente ouvia "não entendi" e a OS não saía. O fechamento logo abaixo decide.
+  const early = bot.agent ? options.triage?.context?.() : undefined;
+  const earlyAgent = [...currentTicketRows(agentInput?.rows ?? [], early?.openedAt)].reverse().find((row) => row.role === "agent");
+  const answeringVisit = !!bot.agent && !!early && early.signal === "missing" && !early.registered && (early.topic ?? classified.intent).startsWith("technical_")
+    && !!earlyAgent && (/manh[aã] ou tarde/i.test(earlyAgent.content) || earlyAgent.content.includes(LOCATION_ASK_MARK));
   let result: DoubtBotResult;
-  try { result = await bot.answer({ question, intent: classified.intent, history, ...(agentInput ? { task: agentInput.task, facts: agentInput.facts } : {}) }); } catch { result = { kind: "failed", reason: "Erro inesperado no robô de dúvidas." }; }
+  if (answeringVisit) result = { kind: "answer", text: "", sources: [], state: "ongoing" };
+  else try { result = await bot.answer({ question, intent: classified.intent, history, ...(agentInput ? { task: agentInput.task, facts: agentInput.facts } : {}) }); } catch { result = { kind: "failed", reason: "Erro inesperado no robô de dúvidas." }; }
   if (result.kind === "failed") {
     await repository.audit({
       correlationId: input.correlationId, entity: `conversation:${input.externalConversationId}`,
