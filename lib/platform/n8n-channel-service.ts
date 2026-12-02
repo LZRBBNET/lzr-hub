@@ -417,7 +417,7 @@ export async function processChannelMessage(
   if (options.autoReply) {
     const limit = aiReplyLimit(await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => []), options.now ?? Date.now());
     if (limit) {
-      if (limit.noticeSent) return holdActionTurn(repository, input, options);
+      if (limit.noticeSent) return holdActionTurn(repository, input, options, "teto de respostas da IA por número já avisado");
       await repository.audit({
         correlationId: input.correlationId, entity: `conversation:${input.externalConversationId}`, action: "whatsapp.ai.rate_limited", result: "blocked",
         reason: `Teto de respostas da IA atingido (${limit.count} ${limit.window === "hour" ? "na última hora" : "nas últimas 24 horas"}): a IA avisou e pausou; a conversa fica com a equipe.`,
@@ -439,7 +439,7 @@ export async function processChannelMessage(
       const next = heldTrust ? " Se quiser pagar agora, escreva \"segunda via\" que eu mando o PIX." : " Enquanto isso, posso ajudar em mais alguma coisa?";
       return currentTurnClarification(repository, input, metrics, options, `${hello}${where}${next}`, true);
     }
-    return holdActionTurn(repository, input, options);
+    return holdActionTurn(repository, input, options, "atendimento com a equipe, cumprimento ou pedido de liberação no horário comercial");
   }
   const emergency = options.technicalEmergency;
   if (emergency && greeting)
@@ -548,7 +548,7 @@ export async function processChannelMessage(
 
   // Robô de outra empresa respondendo ao nosso aviso (01/12: "Horário de atendimento: …", "Licia agradece seu
   // contato"): ganhava protocolo e resposta, e os dois robôs conversariam entre si. Guarda no histórico, sem responder.
-  if (options.automatedSender) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined });
+  if (options.automatedSender) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined }, "resposta automática de outra empresa");
   // "Obrigado!" às boas-vindas não é atendimento: cortesia, sem protocolo (a rota nem abriu atendimento). Vale sempre
   // que a IA fala — também fora do horário sem o modo autônomo, que antes mandava o menu inteiro a um "Óia que legal!!".
   if (options.afterDispatch && options.autoReply && isDispatchQuestion(input.text)) {
@@ -559,7 +559,7 @@ export async function processChannelMessage(
   }
   // Pergunta depois das boas-vindas: uma resposta com o aviso da OS; depois, silêncio (a equipe vê na fila). Sem protocolo.
   if (options.afterDispatch === "welcome" && agentMode(options)) {
-    if (options.afterDispatchAnswered) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined });
+    if (options.afterDispatchAnswered) return holdActionTurn(repository, input, { ...options, holdActionInbound: undefined }, "boas-vindas já respondida uma vez");
     return welcomeQuestionTurn(repository, input, metrics, options, historyRows);
   }
 
@@ -771,8 +771,11 @@ export function currentTrustRequest(text: string, rows: ChannelMessageRow[], now
     && /\b(?:quando|qual dia|que dia)\b.*\b(?:pagar|pagamento)\b[^?]*\?/i.test(normalizedActionText(prompt.content));
 }
 
-async function holdActionTurn(repository: ChannelRepository, input: ChannelMessageInput, options: ChannelOptions): Promise<ChannelResponse> {
+async function holdActionTurn(repository: ChannelRepository, input: ChannelMessageInput, options: ChannelOptions, reason = "sem motivo informado"): Promise<ChannelResponse> {
   const response = { response: null, autoReply: false, status: "human_queue_held", handoff: true, correlationId: input.correlationId };
+  // Guardar sem responder deixava zero rastro (02/12: "estou sem internet" do Vinícius sumiu três vezes sem resposta nem
+  // registro). Agora o motivo fica na auditoria, para dar para explicar por que a IA ficou calada.
+  await repository.audit({ correlationId: input.correlationId, entity: `conversation:${input.externalConversationId}`, action: "whatsapp.inbound.held", result: "held", reason: `Mensagem guardada sem resposta da IA: ${reason}.` }).catch(() => undefined);
   if (options.holdActionInbound) {
     if (!await options.holdActionInbound(input)) return await repository.findIdempotent(input.idempotencyKey) ?? response;
   } else await repository.saveMessages(CHANNEL_NAME, input.externalConversationId, [{
@@ -844,7 +847,7 @@ async function doubtBotTurn(
   // Pedido já registrado neste atendimento: não registra de novo nem repete a ficha, só confirma que está anotado.
   const trustAction = !!bot.agent && result.action === "trust_unlock";
   if (trustAction && (bot.handedOff || options.trustActionUnavailable === "ticket_handoff"))
-    return holdActionTurn(repository, input, options);
+    return holdActionTurn(repository, input, options, "pedido de liberação com o atendimento já com a equipe");
   if (trustAction && !currentTrustRequest(input.text, agentInput?.rows ?? [], options.now ?? Date.now())) {
     // Fala de liberação sem pedido claro ("mas pagando hoje já libera?"): pergunta direto. Sem falar disso ("sim" a outra
     // pergunta, mudança de assunto, recusa): o modelo inventou a ação, e a pergunta é aberta.
