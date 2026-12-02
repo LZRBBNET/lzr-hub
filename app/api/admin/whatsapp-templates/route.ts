@@ -54,8 +54,13 @@ export async function POST(request: Request) {
   const remote = await listMetaTemplates(config);
   if (!remote.ok) return NextResponse.json({ error: remote.reason }, { status: 502 });
   const existing = new Set(remote.templates.map((item) => item.name));
+  // `{only: ["staffOsOpened"]}` cadastra só esses (02/12: o aviso aos gerentes sem levar junto os modelos de cobrança,
+  // que estão fechados por decisão da BBNET). Sem `only`, todos os que faltam, como antes.
+  const body = await request.json().catch(() => null) as { only?: unknown } | null;
+  const only = Array.isArray(body?.only) ? new Set(body.only.map(String)) : undefined;
   const results = [];
-  for (const template of Object.values(TEMPLATES)) {
+  for (const [key, template] of Object.entries(TEMPLATES)) {
+    if (only && !only.has(key) && !only.has(template.name)) continue;
     if (existing.has(template.name)) { results.push({ name: template.name, result: "já cadastrado" }); continue; }
     const created = await createMetaTemplate(config, template);
     results.push({ name: template.name, result: created.ok ? `enviado (${created.status})` : `recusado: ${created.reason}` });

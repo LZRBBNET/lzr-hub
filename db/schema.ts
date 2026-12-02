@@ -720,3 +720,15 @@ export const aiRedirects = pgTable("ai_redirects", {
   notifiedAt: text("notified_at"),
   ...auditColumns,
 });
+
+/**
+ * Quem recebe aviso interno pelo WhatsApp (hoje: OS aberta pela IA, para os gerentes). Mora no banco, não no código:
+ * o repositório é público e aqui há nome e telefone de funcionário. Lista vazia = aviso desligado.
+ */
+export const staffNotifyRecipients = pgTable("staff_notify_recipients", {
+  phone: text("phone").primaryKey(),
+  name: text("name").notNull(),
+  active: boolean("active").notNull().default(true),
+  updatedBy: text("updated_by"),
+  ...auditColumns,
+});
