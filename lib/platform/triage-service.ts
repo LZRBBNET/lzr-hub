@@ -859,10 +859,17 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     afterClassify: async (classified, context) => {
       const step = trustState ? undefined : await invoiceHooks.afterClassify?.(classified, context);
       if (step || !context.autoReply) return step;
-      if (mode.verifiedNoConnectionFlow && classified.intent === "technical_no_connection" && ticket.stage !== "handoff")
-        return noConnection(false, context.text ?? "");
+      // "Sem internet" tem um fluxo só (Vinícius, 02/12: "pode unificar os dois fluxos"): o diagnóstico responde primeiro
+      // (bloqueio, contrato não ativo, massiva, OS aberta); sem sinal na casa, a IA avisa e segue para localização e
+      // período, e a OS sai; com sinal ou sem dado, a IA conversa pelo roteiro. O fluxo verificado do Breno fica só no piloto
+      // de endereço (2–8 contratos, número e cadastro de teste dele): fora dele, a regra de "evidência" mandava a maioria
+      // para "não consegui confirmar o sinal" sem OS — o IXC lê a fibra a cada ~30 min e o limite era 30.
+      const noInternet = classified.intent === "technical_no_connection" && ticket.stage !== "handoff";
+      if (mode.verifiedNoConnectionFlow && mode.visitAddress && noInternet) return noConnection(false, context.text ?? "");
       if (!DIAGNOSABLE_INTENTS.has(classified.intent)) return undefined;
-      const diagnosis = await diagnoseTicket(repository, ticket, classified.intent, diagnose);
+      // Relê o IXC na hora (o diagnóstico guardado pode ser de outra fala do atendimento), no máximo a cada 10 min.
+      const stale = !ticket.diagnosis || !(at().valueOf() - Date.parse(ticket.diagnosis.at) <= 10 * 60_000);
+      const diagnosis = await diagnoseTicket(repository, ticket, classified.intent, diagnose, DIAGNOSIS_BUDGET_MS, !!mode.agent && noInternet && stale);
       if (!diagnosis) return undefined;
       diagnosedNow = true;
       diagnosisNow = diagnosis;

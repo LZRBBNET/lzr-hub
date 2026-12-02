@@ -32,7 +32,10 @@ export interface DiagnosisInput {
 export const SIGNAL_BORDERLINE = -25;
 export const SIGNAL_CRITICAL = -27;
 export type SignalLevel = "good" | "borderline" | "critical" | "none";
-export interface FiberSignal { rxDbm: number | null; level: SignalLevel; readAt: string | null }
+/** `afterDrop`: com o login fora, se a leitura é posterior à queda (`undefined` quando não dá para comparar ou o login está no ar). */
+export interface FiberSignal { rxDbm: number | null; level: SignalLevel; readAt: string | null; afterDrop?: boolean }
+/** Até quanto tempo uma leitura da fibra conta como "agora" (o IXC lê a cada ~30 min). */
+export const SIGNAL_FRESH_MS = 60 * 60_000;
 
 export function signalLevel(rxDbm: number | null): SignalLevel {
   if (rxDbm === null) return "none";
@@ -86,9 +89,16 @@ export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined):
   if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
   const level = diagnosis.signal?.level;
   if (level === "critical") return "missing";
-  if (diagnosis.verdict === "offline") return !diagnosis.signal || level === "none" ? "missing" : "reaching";
+  if (diagnosis.verdict === "offline") {
+    // Sem leitura (ONU sem resposta, sem fibra) ou login que nunca conectou: o sinal não chega.
+    if (!diagnosis.signal || level === "none") return "missing";
+    // Leitura boa DEPOIS da queda: a fibra chega na ONU, o problema é o roteador ou a conexão. Leitura de antes da queda
+    // não diz nada do agora (02/12: nos 20 clientes caídos medidos, todas eram de antes): a IA pergunta, sem afirmar.
+    return diagnosis.signal.afterDrop === false ? undefined : "reaching";
+  }
   return "reaching";
 }
+
 
 /** `status_internet` do contrato, como aparece no IXC. */
 export const INTERNET_STATUS: Record<string, string> = {
@@ -136,11 +146,14 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     else facts.push("O IXC não informou se o login está conectado.");
   } else facts.push("Nenhum login de conexão encontrado.");
   const reading = login ? input.fiber?.find((item) => item.loginId === login.id) ?? input.fiber?.[0] : input.fiber?.[0];
-  const signal: FiberSignal | null = reading ? { rxDbm: reading.rxDbm, level: signalLevel(reading.rxDbm), readAt: reading.readAt ?? null } : null;
+  // Datas do IXC vêm no mesmo formato ("AAAA-MM-DD HH:MM:SS", hora local): comparar o texto basta.
+  const afterDrop = login?.online === false && reading?.readAt && login.lastDisconnectedAt ? reading.readAt >= login.lastDisconnectedAt : undefined;
+  const signal: FiberSignal | null = reading ? { rxDbm: reading.rxDbm, level: signalLevel(reading.rxDbm), readAt: reading.readAt ?? null, ...(afterDrop === undefined ? {} : { afterDrop }) } : null;
   if (signal) {
     const at = signal.readAt ? `, lido em ${when(signal.readAt)}` : "";
     if (signal.level === "none") facts.push(login?.online === true ? `Sinal da fibra: sem leitura recente no IXC${at} (a conexão está no ar).` : `Sinal da fibra: sem leitura${at} — a ONU pode estar desligada, sem energia ou sem fibra chegando.`);
     else facts.push(`Sinal da fibra na ONU: ${dbmText(signal.rxDbm as number)} (${signal.level === "good" ? "bom" : signal.level === "borderline" ? "no limite" : "fraco, crítico"})${at}.`);
+    if (login?.online === false && signal.afterDrop === false) facts.push("Essa leitura da fibra é de antes da queda: não mostra como o sinal está agora.");
   }
   if (incident) facts.push(`Massiva registrada no bairro ${incident.neighborhood} (${incident.city}): "${incident.title}", desde ${when(incident.startedAt)}.`);
   if (order) facts.push(`Já existe OS aberta: nº ${order.id}, de ${when(order.openedAt)}.`);
@@ -182,8 +195,10 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
   // IXC fornece a hora local da BB NET quando não inclui fuso.
   const opticalStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(opticalAt)
     ? Date.parse(opticalAt + "-03:00") : Date.parse(opticalAt);
+  // O IXC lê a fibra a cada ~30 min (medido em 02/12): o limite de 30 min virava cara ou coroa (metade das leituras com
+  // 31–32 min). E com o login fora, só vale leitura DEPOIS da queda — a de antes não diz nada do que houve depois.
   const freshOptical = reading?.loginId === login?.id && Number.isFinite(opticalStamp) &&
-    opticalStamp <= now && now - opticalStamp <= 30 * 60_000;
+    opticalStamp <= now && now - opticalStamp <= SIGNAL_FRESH_MS && (login?.online !== false || signal?.afterDrop !== false);
   const observed = freshOptical && signal?.level === "critical" ? "critical"
     : freshOptical && reading?.explicitNoSignal && signal?.level === "none" && login?.online === false && !login.neverConnected ? "missing"
     : login?.online === true || (freshOptical && (signal?.level === "good" || signal?.level === "borderline")) ? "reaching"
