@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MemoryStaffNotifyRepository, notifyOsOpened, osNoticeParams, recipientsFor, technicianMatches, validateRecipients } from "../lib/platform/staff-notify-service.ts";
+import { MemoryStaffNotifyRepository, customerDisplayName, notifyOsOpened, osNoticeParams, recipientsFor, technicianMatches, validateRecipients } from "../lib/platform/staff-notify-service.ts";
 import { MemoryOutboundRepository } from "../lib/platform/outbound-service.ts";
 import { TEMPLATES } from "../lib/platform/outbound-shared.ts";
 
@@ -28,7 +28,7 @@ test("OS aberta pela IA: aviso aos dois gerentes da equipe do técnico, com OS, 
   assert.deepEqual(report, { sent: 2, failed: 0, skipped: 0 });
   assert.deepEqual(enviados.map((e) => e.to), ["5579999990003", "5579999990004"]);
   assert.equal(enviados[0].name, TEMPLATES.staffOsOpened.name);
-  assert.deepEqual(enviados[0].bodyParams, ["302134", "sem internet", "Maria (código 21857)", "Campo do Brito", "EDIVAN SANTOS TELES", "20261202000001"]);
+  assert.deepEqual(enviados[0].bodyParams, ["302134", "sem internet", "Maria da Silva (código 21857)", "Campo do Brito", "EDIVAN SANTOS TELES", "20261202000001"]);
 });
 
 test("equipe pelo técnico; sem técnico, pela cidade; sem nenhum dos dois, todos", async () => {
@@ -68,7 +68,7 @@ test("sem gerente cadastrado, nada sai; falha da Meta fica registrada sem derrub
   assert.deepEqual(parcial, { sent: 1, failed: 1, skipped: 0 });
 });
 
-test("o aviso não leva dado pessoal do cliente: sem cadastro, só o código; sem técnico, 'a definir'", () => {
+test("o aviso não leva telefone, CPF nem endereço: sem cadastro, só o código; sem técnico, 'a definir'", () => {
   assert.deepEqual(osNoticeParams({ orderId: "9", intent: "technical_visit", customerId: "45", protocol: null }),
     ["9", "visita técnica", "código 45", "cidade não informada", "a definir pelo setor", "sem protocolo"]);
 });
@@ -86,4 +86,12 @@ test("o modelo do aviso não começa nem termina em variável (regra da Meta) e 
   assert.doesNotMatch(body, /^\{\{|\}\}[.!]?$/);
   assert.equal(TEMPLATES.staffOsOpened.example.length, (body.match(/\{\{\d\}\}/g) ?? []).length);
   assert.equal(TEMPLATES.staffOsOpened.optOutFooter, false);
+});
+
+test("nome do cliente como se escreve, numa linha só e curto (regra de parâmetro da Meta)", () => {
+  assert.equal(customerDisplayName("MARIA DA SILVA DOS SANTOS"), "Maria da Silva dos Santos");
+  assert.equal(customerDisplayName("  joão  d'ávila-souza\n"), "João D'Ávila-Souza");
+  assert.equal(customerDisplayName("PREFEITURA MUNICIPAL DE CAMPO DO BRITO"), "Prefeitura Municipal de Campo do Brito");
+  const longo = customerDisplayName("A".repeat(30) + " " + "B".repeat(40));
+  assert.ok(longo.length <= 60 && longo.endsWith("…"));
 });

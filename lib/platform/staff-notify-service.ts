@@ -1,6 +1,6 @@
 import { staffNotifyRecipients } from "../../db/schema.ts";
 import type { OutboundRepository } from "./outbound-service.ts";
-import { TEMPLATES, TEMPLATE_LANGUAGE, firstName } from "./outbound-shared.ts";
+import { TEMPLATES, TEMPLATE_LANGUAGE } from "./outbound-shared.ts";
 
 /**
  * Aviso aos gerentes quando a IA abre uma OS no IXC (Vinícius, 02/12/2026). Vai por **modelo aprovado**
@@ -10,7 +10,8 @@ import { TEMPLATES, TEMPLATE_LANGUAGE, firstName } from "./outbound-shared.ts";
  * - Um aviso por OS e por gerente, reservado no ledger `outbound_messages` **antes** do envio (kind `os_notify`):
  *   webhook reentregue ou OS lida de novo não repetem o aviso.
  * - Só OS **nova** (`success`): "já existia OS" não é novidade para ninguém.
- * - Do cliente, só o primeiro nome, o código do IXC e a cidade — sem telefone, CPF ou endereço.
+ * - Do cliente, o nome (Vinícius, 02/12: "colocar o nome do cliente"), o código do IXC e a cidade — sem telefone, CPF ou
+ *   endereço. O nome vai só no envio: o ledger guarda OS e gerente, não os parâmetros da mensagem.
  */
 
 /** Gerente e a equipe que ele integra, com as cidades e os técnicos (nome no IXC) pelos quais ela responde. */
@@ -77,17 +78,31 @@ export interface StaffNotifyDeps {
   recipients: StaffNotifyRepository;
   ledger: Pick<OutboundRepository, "reserve" | "finish">;
   send: (input: { to: string; name: string; language: string; bodyParams: string[] }) => Promise<{ ok: true; messageId: string } | { ok: false; reason: string }>;
-  /** Primeiro nome e cidade do cliente no IXC (melhor esforço: falhou, o aviso sai só com o código). */
+  /** Nome e cidade do cliente no IXC (melhor esforço: falhou, o aviso sai só com o código). */
   contact?: (customerId: string) => Promise<{ name?: string; city?: string } | undefined>;
+}
+
+const PARTICLES = new Set(["da", "das", "de", "do", "dos", "e"]);
+/**
+ * Nome do cadastro do IXC como se escreve ("MARIA DA SILVA" → "Maria da Silva"), numa linha e com até 60 caracteres:
+ * a Meta recusa parâmetro com quebra de linha ou espaços seguidos, e o aviso é para ler de relance.
+ */
+export function customerDisplayName(name: string): string {
+  const words = name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, " ").trim().split(/\s+/).filter(Boolean);
+  const titled = words.map((word, index) => {
+    const lower = word.toLocaleLowerCase("pt-BR");
+    return index > 0 && PARTICLES.has(lower) ? lower : lower.replace(/(^|[-'])(\p{L})/gu, (_, sep: string, letter: string) => sep + letter.toLocaleUpperCase("pt-BR"));
+  }).join(" ");
+  return titled.length > 60 ? `${titled.slice(0, 59).trimEnd()}…` : titled;
 }
 
 /** Os parâmetros do modelo, na ordem: OS, assunto, cliente, cidade, técnico, protocolo. */
 export function osNoticeParams(notice: OsOpenedNotice, contact?: { name?: string; city?: string }): string[] {
-  const first = contact?.name ? firstName(contact.name) : "";
+  const name = contact?.name ? customerDisplayName(contact.name) : "";
   return [
     notice.orderId,
     osSubjectLabel(notice.intent),
-    first ? `${first} (código ${notice.customerId})` : `código ${notice.customerId}`,
+    name ? `${name} (código ${notice.customerId})` : `código ${notice.customerId}`,
     notice.cityName?.trim() || contact?.city?.trim() || "cidade não informada",
     notice.technicianName?.trim() || "a definir pelo setor",
     notice.protocol ?? "sem protocolo",
