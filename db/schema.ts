@@ -728,6 +728,11 @@ export const aiRedirects = pgTable("ai_redirects", {
 export const staffNotifyRecipients = pgTable("staff_notify_recipients", {
   phone: text("phone").primaryKey(),
   name: text("name").notNull(),
+  /** Equipe de gerentes que opera junta (02/12: "Equipe 1", "Equipe 2"): o aviso vai para todos da equipe. */
+  team: text("team").notNull().default(""),
+  /** Cidades (nome como o IXC devolve) e técnicos (nome no IXC) pelos quais a equipe responde. */
+  cities: jsonb("cities").$type<string[]>().notNull().default([]),
+  technicians: jsonb("technicians").$type<string[]>().notNull().default([]),
   active: boolean("active").notNull().default(true),
   updatedBy: text("updated_by"),
   ...auditColumns,

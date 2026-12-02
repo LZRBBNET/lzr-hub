@@ -246,6 +246,13 @@
       "when": 1796236648027,
       "tag": "0034_aromatic_toxin",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796238457909,
+      "tag": "0035_sleepy_blacklash",
+      "breakpoints": true
     }
   ]
 }

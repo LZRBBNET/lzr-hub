@@ -61,7 +61,7 @@ export function aiServiceOrderSubject(intent: string, summary: string): string |
 }
 
 export type AiServiceOrderResult =
-  | { status: "success"; orderId: string; detail: string; technicianId?: string; vehicle?: Vehicle }
+  | { status: "success"; orderId: string; detail: string; technicianId?: string; vehicle?: Vehicle; technicianName?: string; cityName?: string }
   /** Já havia OS aberta: a IA informa o número e não abre outra (roteiro da BBNET). */
   | { status: "existing"; orderId: string; detail: string }
   /** Vários contratos ativos e a conexão não diz qual: a IA pergunta ao cliente em qual endereço está o problema. */
@@ -224,6 +224,7 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
     // Endereço como a tela grava (100% das OS de atendente têm): fonte pelo login (S/C/N), texto pelo molde do assunto.
     // Falhou a leitura? A OS sai sem endereço — como antes —, e o detalhe diz isso.
     let address: ServiceOrderInput["address"];
+    let osCityName: string | undefined;
     try {
       const sources = await deps.provider.getServiceOrderAddressSources(input.customerId, contract.id, login?.id, corr);
       if (proof) {
@@ -235,6 +236,7 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       const which = addressSourceOf(sources.login?.endereco_padrao_cliente as string | undefined);
       const source = which === "customer" ? sources.customer : which === "contract" ? sources.contract : (sources.login ?? sources.customer);
       const parts = addressPartsFrom(source, sources.login, await deps.provider.getCityAndState(String(source.cidade ?? ""), corr));
+      osCityName = parts.cityName || undefined;
       // Observação desta visita; o cadastro original nunca é atualizado.
       const visitReference = safeVisitReference(proof?.reference);
       const reference = visitReference && parts.reference && visitReference.toLowerCase() !== parts.reference.trim().toLowerCase()
@@ -247,11 +249,15 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
 
     // Técnico: os da cidade e do tipo, o com menos OS aberta, alternando no empate. Cidade sem rota → setor distribui.
     let technicianId: string | undefined;
+    let technicianName: string | undefined;
     if (deps.routes && address?.cityId) {
-      const candidates = technicianCandidates(await deps.routes.list(), address.cityId, climb, isSaturdayInBrasilia((deps.now ?? (() => new Date()))()));
+      const routeList = await deps.routes.list();
+      const candidates = technicianCandidates(routeList, address.cityId, climb, isSaturdayInBrasilia((deps.now ?? (() => new Date()))()));
       const loads = new Map<string, number>();
       for (const id of candidates) { try { loads.set(id, await deps.provider.countOpenOrdersOfTechnician(id, corr)); } catch { /* sem carga conhecida, fica de fora */ } }
       technicianId = pickTechnician(candidates, loads, await deps.routes.lastAssigned(address.cityId, vehicle));
+      // O nome como está no IXC (a tabela de técnicos guarda o do cadastro de funcionário): vai no aviso aos gerentes.
+      technicianName = technicianId ? routeList.find((route) => route.technicianId === technicianId)?.technicianName || undefined : undefined;
     }
 
     // O técnico lê isto na OS: sem CPF, e-mail ou telefone, e dizendo quem abriu e por quê.
@@ -296,7 +302,7 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
           return { status: "unknown", detail: `OS nº ${orderId} confirmada, mas a localização enviada não foi confirmada na releitura. Suporte deve conferir; não reabrir.` };
       }
       if (technicianId && address?.cityId) await deps.routes?.setLastAssigned(address.cityId, vehicle, technicianId).catch(() => undefined);
-      return { status: "success", orderId, detail: `${result.detail} (${where})`, technicianId, vehicle };
+      return { status: "success", orderId, detail: `${result.detail} (${where})`, technicianId, vehicle, technicianName, cityName: osCityName };
     }
     return { status: result.status === "success" ? "unknown" : result.status, detail: `${result.detail} (${where})` } as AiServiceOrderResult;
   } catch {

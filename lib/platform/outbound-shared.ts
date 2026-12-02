@@ -86,8 +86,8 @@ export const TEMPLATES = {
   // cliente além do primeiro nome e do código do IXC.
   staffOsOpened: {
     name: "lzr_os_aberta_pela_ia_v1", category: "UTILITY", optOutFooter: false,
-    body: "Nova ordem de serviço aberta pela IA do LZR HUB: OS nº {{1}} ({{2}}), cliente {{3}}, {{4}}. Protocolo do atendimento: {{5}}. Confira no IXC.",
-    example: ["302134", "sem internet", "Maria (código 21857)", "Campo do Brito", "20261202000001"],
+    body: "Nova ordem de serviço aberta pela IA do LZR HUB: OS nº {{1}} ({{2}}), cliente {{3}}, {{4}}. Técnico: {{5}}. Protocolo do atendimento: {{6}}. Confira no IXC.",
+    example: ["302134", "sem internet", "Maria (código 21857)", "Campo do Brito", "Edivan Santos Teles", "20261202000001"],
   },
 } as const satisfies Record<string, TemplateDefinition>;
 
