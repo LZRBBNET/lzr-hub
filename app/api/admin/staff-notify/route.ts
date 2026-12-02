@@ -5,7 +5,7 @@ import { logUnauthenticatedAction } from "@/lib/platform/audit-log";
 import { authorize } from "@/lib/platform/session-guard";
 import { metaSendConfigFromEnv, sendTemplateMessage } from "@/lib/integrations/meta/cloud-client";
 import { DbOutboundRepository } from "@/lib/platform/outbound-service";
-import { DbStaffNotifyRepository, notifyOsOpened, osNoticeParams, validateRecipients } from "@/lib/platform/staff-notify-service";
+import { DbStaffNotifyRepository, notifyOsOpened, osNoticeParams, recipientsFor, validateRecipients, type StaffRecipient } from "@/lib/platform/staff-notify-service";
 import { TEMPLATES } from "@/lib/platform/outbound-shared";
 
 /**
@@ -46,10 +46,16 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   const guard = await authorize(request, "users.manage");
   if (!guard.allowed) return NextResponse.json({ error: guard.error }, { status: guard.status });
-  const body = await request.json().catch(() => null) as { action?: string; dryRun?: boolean } | null;
+  const body = await request.json().catch(() => null) as { action?: string; dryRun?: boolean; city?: string; technician?: string } | null;
   if (body?.action !== "test") return NextResponse.json({ error: "Informe action: test" }, { status: 400 });
-  const notice = { orderId: String(Date.now()).slice(-6), intent: "technical_no_connection", customerId: "0", protocol: "TESTE" };
-  if (body.dryRun) return NextResponse.json({ dryRun: true, template: TEMPLATES.staffOsOpened.name, params: osNoticeParams(notice, { name: "Teste", city: "Cidade de teste" }) });
+  // `city`/`technician` simulam a OS, para conferir qual equipe recebe (com dryRun, nada é enviado).
+  const notice = { orderId: String(Date.now()).slice(-6), intent: "technical_no_connection", customerId: "0", protocol: "TESTE",
+    cityName: typeof body.city === "string" ? body.city.slice(0, 80) : undefined, technicianName: typeof body.technician === "string" ? body.technician.slice(0, 120) : undefined };
+  if (body.dryRun) {
+    const route = recipientsFor((await new DbStaffNotifyRepository(await getDb()).list()).filter((row: StaffRecipient) => row.active), notice);
+    return NextResponse.json({ dryRun: true, template: TEMPLATES.staffOsOpened.name, params: osNoticeParams(notice, { name: "Teste", city: "Cidade de teste" }),
+      by: route.by, to: route.rows.map((row) => `${row.name} (${row.team || "sem equipe"})`) });
+  }
   const sendConfig = metaSendConfigFromEnv();
   if (!sendConfig) return NextResponse.json({ error: "Envio pela Meta não configurado" }, { status: 503 });
   const db = await getDb();

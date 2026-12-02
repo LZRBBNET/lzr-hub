@@ -219,6 +219,8 @@ test("dentro de casa: assunto 9 (moto), técnico moto com menos OS, endereço do
   assert.equal(result.status, "success");
   assert.equal(sent[0].subjectId, "9", "SEM FUNCIONAR/TÉC. MOTO");
   assert.equal(sent[0].technicianId, "49", "o de menos OS aberta");
+  assert.equal(result.technicianName, "Moto B", "o nome do técnico vai no aviso aos gerentes");
+  assert.equal(result.cityName, "Campo do Brito");
   assert.equal(sent[0].bestTime, "M");
   assert.equal(sent[0].protocol, "20261118000001");
   assert.equal(sent[0].address.text, "SE Campo do Brito 49500-111 Bairro L - Rua do Login, 7");

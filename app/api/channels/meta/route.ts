@@ -400,7 +400,7 @@ async function handleWebhook(request: Request) {
             recipients: new DbStaffNotifyRepository(db), ledger: new DbOutboundRepository(db),
             send: (notice) => sendTemplateMessage(sendConfig, notice),
             contact: async (customerId) => (await provider.listCustomerContacts([customerId], correlationId))[0],
-          }, { orderId, intent: input.intent, customerId: input.customerId, protocol: input.protocol }).then((report) => report.sent + report.failed > 0
+          }, { orderId, intent: input.intent, customerId: input.customerId, protocol: input.protocol, technicianName: result.technicianName, cityName: result.cityName }).then((report) => report.sent + report.failed > 0
             ? logUnauthenticatedAction({ action: "whatsapp.staff.os_notice", entity: `customer:${input.customerId}`, result: report.failed ? "partial" : "ok", correlationId, actorNotApplicable: true,
               reason: `Aviso aos gerentes da OS ${orderId} aberta pela IA: ${report.sent} enviado(s), ${report.failed} falha(s).` })
             : undefined).catch(() => undefined);
