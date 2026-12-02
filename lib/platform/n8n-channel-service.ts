@@ -1,3 +1,4 @@
+import { LOCATION_ASK_MARK, NO_LOCATION_PERIOD_TEXT } from "./location-shared.ts";
 import { trustOutcomeStage, type TrustActionStage } from "./trust-unlock-stage.ts";
 import { ambiguousTechnicalReference, explicitUnverifiedOrderFollowup, previousTechnicalAssertion, processProtectedTechnicalTurn, protectedTechnicalIntent, publicGreeting, publicTechnicalQuestion, safeTechnicalModelQuestion, technicalContinuity, type TechnicalEmergencyOptions, type TechnicalQuestionStage } from "./meta-technical-emergency.ts";
 import { choosePilotStep, extractCurrentTechnicalPilot, isPossiblePilotAnswer, type ApprovedTechnicalStep } from "./technical-conversation-pilot.ts";
@@ -874,7 +875,13 @@ async function doubtBotTurn(
     // Sem sinal na casa e a IA já perguntou o período: a resposta fecha o pedido, sem mais perguntas (a OS sai).
     const lastAgent = [...rows].reverse().find((row) => row.role === "agent");
     const periodAsked = !!lastAgent && /manh[aã] ou tarde/i.test(lastAgent.content);
-    if (technical && context?.signal === "missing" && periodAsked) {
+    const locationAsked = !!lastAgent && lastAgent.content.includes(LOCATION_ASK_MARK);
+    const saidPeriod = /\b(manh[aã]|tarde|qualquer|tanto faz)\b/i.test(input.text);
+    // Pedimos a localização e o cliente escreveu (a localização em si chega pela rota da Meta): se já disse o período,
+    // a OS sai com o endereço do cadastro; senão, a pergunta do período — sem insistir na localização.
+    if (technical && context?.signal === "missing" && locationAsked && !saidPeriod) {
+      result = { ...result, state: "ongoing", text: NO_LOCATION_PERIOD_TEXT };
+    } else if (technical && context?.signal === "missing" && (periodAsked || (locationAsked && saidPeriod))) {
       requestIntent = topic;
       result = { ...result, state: "request_complete", text: "Combinado!", summary: noSignalSummary(input.text, rows) };
     } else if (irritated) {

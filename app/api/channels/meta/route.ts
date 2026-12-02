@@ -25,6 +25,7 @@ import { DbOutboundRepository } from "@/lib/platform/outbound-service";
 import { OPT_IN_REPLY, OPT_OUT_REPLY, canonicalPhone, dispatchedTemplateOf, isOptIn, isOptOut } from "@/lib/platform/outbound-shared";
 import { fetchPixCode } from "@/lib/integrations/ixc/write-client";
 import { DbTicketRepository, ixcDiagnose, ixcVisitAddress, ixcInvoiceLookup, startTriage, type TicketRow } from "@/lib/platform/triage-service";
+import { LOCATION_ASK_MARK, LOCATION_RECEIVED_PERIOD_TEXT } from "@/lib/platform/location-shared";
 import { DbIncidentsRepository } from "@/lib/platform/incidents-service";
 import { hasRecentProtectedTechnicalAnchor, publicGreeting, publicTechnicalQuestion } from "@/lib/platform/meta-technical-emergency";
 import { extractCurrentTechnicalPilot, matchesProtectedTechnicalConversation, protectedLaneEnabled, technicalConversationRelease, technicalPilotRoute } from "@/lib/platform/technical-conversation-pilot";
@@ -479,6 +480,11 @@ export async function POST(request: Request) {
         },
         (input) => captureLeadFromContact(new DbCrmRepository(db), input, triage?.knownCustomer ?? lookupCustomer),
       ));
+    } else if (message.kind === "location" && message.visitPin) {
+      // Localização fora do piloto de endereço do Breno (que vai pelo caminho de cima): fica no atendimento e vai para a
+      // OS da visita — só na OS, o cadastro do cliente no IXC não muda (Vinícius, 01/12). Se a IA tinha pedido, a próxima
+      // pergunta é o período da visita.
+      results.push(await customerLocationTurn(db, channel, tickets, sendConfig, message, correlationId, !!agentConfig));
     } else {
       const firstDelivery = !(await channel.findIdempotent(message.messageId));
       results.push(await recordUnsupportedMessage(channel, {
@@ -555,4 +561,21 @@ async function billingRedirectTurn(db: unknown, channel: D1ChannelRepository, se
   const response = { response: null, autoReply: false, status, handoff: false, correlationId };
   await channel.saveIdempotency(message.messageId, CHANNEL_NAME, message.phone, response);
   return response;
+}
+
+/** A localização que o cliente mandou: grava no atendimento aberto, registra na conversa com o link do mapa e responde. */
+async function customerLocationTurn(db: unknown, channel: D1ChannelRepository, tickets: DbTicketRepository, sendConfig: ReturnType<typeof metaSendConfigFromEnv>, message: MetaInbound, correlationId: string, agent: boolean) {
+  const done = await channel.findIdempotent(message.messageId);
+  if (done) return done;
+  const location = { latitude: message.visitPin!.latitude, longitude: message.visitPin!.longitude, at: new Date().toISOString() };
+  const ticket = await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => undefined);
+  if (ticket) await tickets.update(ticket.id, { location }).catch(() => undefined);
+  const recorded = await recordUnsupportedMessage(channel, { externalConversationId: message.phone, idempotencyKey: message.messageId, correlationId, kind: "location", caption: "anotada para a visita (as coordenadas vão só para a OS)" });
+  if (!agent || !sendConfig || !(await botMayReplyNow(new DbConversationStateRepository(db), CHANNEL_NAME, message.phone).catch(() => false))) return recorded;
+  const lastAgent = (await channel.getHistory(CHANNEL_NAME, message.phone).catch(() => [])).filter((row) => row.role === "agent").at(-1);
+  const reply = lastAgent?.content.includes(LOCATION_ASK_MARK) ? LOCATION_RECEIVED_PERIOD_TEXT
+    : ticket ? "Recebi sua localização, obrigado! 📍 Fica anotada no seu atendimento." : "Recebi sua localização! 😊 Me conta, como posso te ajudar?";
+  const sent = await sendTextMessage(sendConfig, { to: message.phone, text: reply });
+  if (sent.ok) await channel.saveMessages(CHANNEL_NAME, message.phone, [{ role: "agent", content: reply, correlationId, externalMessageId: sent.messageId, sentBy: "ia-agente" }]);
+  return recorded;
 }

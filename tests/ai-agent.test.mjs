@@ -959,3 +959,38 @@ test("localização recebida antes da pergunta não autoriza visita", async () =
   assert.equal(wrote, false);
   assert.match(textos().at(-1), /nome da rua e o número/);
 });
+
+// Sem sinal e o endereço da OS sem coordenadas no IXC: a IA pede a localização antes do período (Vinícius, 01/12).
+const semSinalSemMapa = async () => diagnoseConnection({ logins: [{ id: "1", contractId: "9", online: false, addressSource: "S" }], contracts: [{ id: "9", status: "A", internetStatus: "A", trustUnlockActive: false }], openServiceOrders: [], fiber: [{ loginId: "1", rxDbm: null, txDbm: null }], customerHasCoordinates: false }, []);
+
+test("sem sinal e sem coordenadas: pede a localização; sem localização, o período; a OS sai do mesmo jeito", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "302500", detail: "ok" }; };
+  const { receber, textos } = await montar({ lookup: async () => ({ id: "21857" }), diagnose: semSinalSemMapa, serviceOrder,
+    n8n: async () => ({ answer: "Como estão as luzinhas?", state: "ongoing" }) });
+  await receber("estou sem internet");
+  assert.match(textos().at(-1), /me manda sua localização/);
+  assert.match(textos().at(-1), /escolha Localização/);
+  await receber("não sei mandar isso");
+  assert.match(textos().at(-1), /o técnico usa o endereço do seu cadastro/);
+  assert.equal(pedidos.length, 0);
+  await receber("de manhã");
+  assert.equal(pedidos.length, 1);
+  assert.equal(pedidos[0].location, undefined, "sem pin, a OS usa o cadastro");
+});
+
+test("com a localização no atendimento, a OS leva o pin", async () => {
+  const pedidos = [];
+  const serviceOrder = async (input) => { pedidos.push(input); return { status: "success", orderId: "302501", detail: "ok" }; };
+  const { receber, textos, tickets, channel } = await montar({ lookup: async () => ({ id: "21857" }), diagnose: semSinalSemMapa, serviceOrder,
+    n8n: async () => ({ answer: "Como estão as luzinhas?", state: "ongoing" }) });
+  await receber("estou sem internet");
+  assert.match(textos().at(-1), /me manda sua localização/);
+  // O que a rota da Meta faz ao receber o pin: grava no atendimento e pergunta o período.
+  const aberto = tickets.tickets.find((t) => t.status === "open");
+  await tickets.update(aberto.id, { location: { latitude: -10.68, longitude: -37.42, at: new Date().toISOString() } });
+  await channel.saveMessages(CHANNEL_NAME, CLIENTE, [{ role: "agent", content: "Recebi sua localização, obrigado! 📍 Pra visita, qual o melhor período pra você: manhã ou tarde?", sentBy: "ia-agente" }]);
+  await receber("à tarde");
+  assert.equal(pedidos.length, 1);
+  assert.deepEqual({ latitude: pedidos[0].location.latitude, longitude: pedidos[0].location.longitude }, { latitude: -10.68, longitude: -37.42 });
+});

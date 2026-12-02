@@ -14,8 +14,10 @@ import type { VisitAddressProof } from "./visit-address-shared.ts";
  */
 
 export interface DiagnosisInput {
-  logins: Array<{ id: string; contractId?: string; online: boolean | null; neverConnected?: boolean; active?: boolean; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
-  contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean }>;
+  logins: Array<{ id: string; contractId?: string; online: boolean | null; neverConnected?: boolean; active?: boolean; addressSource?: string; hasCoordinates?: boolean; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
+  contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean; hasCoordinates?: boolean }>;
+  /** O cadastro do cliente tem latitude e longitude (`undefined` = não deu para ler). */
+  customerHasCoordinates?: boolean;
   openServiceOrders: Array<{ id: string; status: string; subjectId?: string; contractId?: string; openedAt?: string }>;
   /** Sinal óptico da ONU, em dBm. `null` = sem leitura. */
   fiber?: Array<{ loginId: string; rxDbm: number | null; txDbm: number | null; readAt?: string; explicitNoSignal?: boolean }>;
@@ -67,6 +69,11 @@ export interface ConnectionDiagnosis {
   visitAddressProof?: Omit<VisitAddressProof, "pin">;
   visitPinWasProvided?: boolean;
   visitAwaitingFinalPin?: boolean;
+  /**
+   * O endereço que a OS vai usar (o que o login manda: S cliente, C contrato, senão o próprio login, como `addressSourceOf`)
+   * não tem coordenadas no IXC: a IA pede a localização pelo WhatsApp antes da visita. Ausente = tem, ou não deu para saber.
+   */
+  needsLocation?: boolean;
 }
 
 /**
@@ -183,7 +190,9 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     : undefined;
   const visitEvidence = addressed && contract?.internetStatus === "A" && observed
     ? { contractId: contract.id, signal: observed } as const : undefined;
-  return { at: new Date(now).toISOString(), visitActiveContracts: active.length, verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
+  const flag = String(login?.addressSource ?? "").trim().toUpperCase();
+  const located = flag === "S" ? input.customerHasCoordinates : flag === "C" ? contract?.hasCoordinates : login?.hasCoordinates;
+  return { at: new Date(now).toISOString(), visitActiveContracts: active.length, verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(located === false ? { needsLocation: true } : {}), ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
 }
 
 export const VERDICT_LABELS: Record<DiagnosisVerdict, string> = {

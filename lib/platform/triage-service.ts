@@ -1,5 +1,6 @@
 import { MAX_VISIT_PILOT_CONTRACTS } from "./visit-address-pilot.ts";
 import { confirmVisitAddress, visitAddressCandidate, type VisitAddressProof, type VisitPin } from "./visit-address-shared.ts";
+import { NO_SIGNAL_LOCATION_TEXT } from "./location-shared.ts";
 import { servicePreferences } from "../agent/service-preferences.ts";
 import { promisesPayment } from "./support-reply.ts";
 import { randomUUID } from "node:crypto";
@@ -598,6 +599,7 @@ export function contractChoiceText(options: Array<{ label: string }>): string {
   return `Vi que você tem mais de um endereço com a BBNET 😊 Em qual deles está o problema? Me responde com o número:\n${options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`;
 }
 /** O IXC mostra que o sinal não chega na casa: a visita é certa, falta só o período. */
+export { LOCATION_ASK_MARK, LOCATION_RECEIVED_PERIOD_TEXT, NO_LOCATION_PERIOD_TEXT, NO_SIGNAL_LOCATION_TEXT } from "./location-shared.ts";
 export const NO_SIGNAL_VISIT_TEXT = "Dei uma olhada aqui no sistema e vi que o sinal da internet não está chegando na sua casa, então não adianta mexer no aparelho: vou mandar a nossa equipe técnica 🙌 Pra visita, qual o melhor período pra você: manhã ou tarde?";
 export const SERVICE_ORDER_CPF_TEXT = "Pra eu abrir a ordem de serviço no cadastro certinho, me passa o CPF (ou CNPJ) do titular do contrato? Pode ser com ou sem pontos.";
 
@@ -656,7 +658,9 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     if (!mode.serviceOrder || !intakeNow || !ticket.ixcCustomerId) return undefined;
     let result: AiServiceOrderResult | undefined;
     try {
-      result = await mode.serviceOrder({ customerId: ticket.ixcCustomerId, ticketId: ticket.id, intent, summary: intakeNow.summary, protocol: ticket.protocol,
+      // A localização que o cliente mandou neste atendimento (lida agora: pode ter chegado depois da abertura do turno).
+      const location = (await repository.findOpen(ticket.channel, ticket.conversationId).catch(() => undefined))?.location ?? ticket.location ?? undefined;
+      result = await mode.serviceOrder({ customerId: ticket.ixcCustomerId, ticketId: ticket.id, intent, summary: intakeNow.summary, protocol: ticket.protocol, location: visitAddressProof ? undefined : location ?? undefined,
         contractId, verifiedNoConnection, visitAddressProof, allowChoice: ticket.identification === "identified" });
     } catch { result = { status: "failed", detail: "Erro inesperado ao abrir a OS." }; }
     if (!result) { await saveOutcome("skipped", "Assunto sem OS automática: a equipe trata."); return undefined; }
@@ -665,7 +669,8 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       return { chooseFrom: result.options };
     }
     intakeNow = { ...intakeNow, serviceOrderStatus: result.status, serviceOrderDetail: result.detail, ...("orderId" in result ? { serviceOrderId: result.orderId } : {}) };
-    await repository.update(ticket.id, { intake: intakeNow }).catch(() => undefined);
+    // A localização do cliente serve à visita: com a OS aberta, sai do atendimento.
+    await repository.update(ticket.id, { intake: intakeNow, ...(result.status === "success" ? { location: null } : {}) }).catch(() => undefined);
     return result.status === "success" || result.status === "existing" ? { id: result.orderId, existing: result.status === "existing" } : undefined;
   };
   /**
@@ -867,7 +872,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
       // Sem sinal chegando na casa (Vinícius, 01/12): não adianta mexer no aparelho — a IA já avisa que manda a equipe
       // técnica e pergunta só o período da visita; com a resposta, o pedido fecha e a OS sai (`n8n-channel-service`).
       if (mode.agent && diagnosis.verdict === "offline" && signalAtHome(diagnosis) === "missing")
-        return { text: NO_SIGNAL_VISIT_TEXT, status: "waiting_customer", intent: classified.intent, label: "Sem sinal na casa: visita técnica" };
+        return { text: diagnosis.needsLocation && !ticket.location ? NO_SIGNAL_LOCATION_TEXT : NO_SIGNAL_VISIT_TEXT, status: "waiting_customer", intent: classified.intent, label: "Sem sinal na casa: visita técnica" };
       if (mode.agent && !(diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.incident || diagnosis.openServiceOrderId)) return undefined;
       const canAskCpf = !!invoice && ticket.identification === "identified" && !!ticket.ixcCustomerId;
       const reply = diagnosisReply(diagnosis, canAskCpf);
@@ -1006,6 +1011,7 @@ const toTicket = (row: Row): TicketRow => ({
   diagnosis: (row.diagnosis as ConnectionDiagnosis | null) ?? null,
   selfService: (row.selfService as InvoiceSelfService | null) ?? null,
   intake: (row.intake as TicketIntake | null) ?? null,
+  location: (row.location as TicketRow["location"]) ?? null,
 });
 
 export class DbTicketRepository implements TicketRepository {

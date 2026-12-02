@@ -504,6 +504,11 @@ export const supportTickets = pgTable("support_tickets", {
    * e-mail ou telefone; endereço fica quando o pedido é de instalação ou mudança.
    */
   intake: jsonb("intake"),
+  /**
+   * Localização que o cliente mandou pelo WhatsApp neste atendimento (latitude, longitude, quando). Vai só para a OS
+   * (Vinícius, 01/12): o cadastro do cliente no IXC não é alterado.
+   */
+  location: jsonb("location"),
 }, (table) => [
   uniqueIndex("support_tickets_open_idx").on(table.channel, table.externalConversationId).where(sql`${table.status} = 'open'`),
   uniqueIndex("support_tickets_protocol_idx").on(table.protocol),

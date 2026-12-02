@@ -334,3 +334,13 @@ test("Meta: com dois contratos a visita exige endereço, e o pin aparece exclusi
   assert.match(notSaved.detail, /não reabrir/);
   assert.equal(source.login.latitude, "-10.7", "o cadastro nunca foi modificado");
 }));
+
+// Vinícius (01/12): a localização que o cliente manda pelo WhatsApp vai SÓ para a OS — coordenadas e link do mapa.
+test("localização do cliente: a OS sai com as coordenadas do pin e o link do mapa", async () => withWrite(async () => {
+  const sent = [];
+  const result = await openAiServiceOrder({ enabled: true, provider: provider(), ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "c" },
+    { ...INPUT, ticketId: "t-pin", location: { latitude: -10.6834, longitude: -37.4251 } });
+  assert.equal(result.status, "success");
+  assert.match(sent[0].message, /Localização enviada pelo cliente no WhatsApp: https:\/\/maps\.google\.com\/\?q=-10\.6834,-37\.4251/);
+  if (sent[0].address) { assert.equal(sent[0].address.latitude, "-10.6834"); assert.equal(sent[0].address.longitude, "-37.4251"); }
+}));
