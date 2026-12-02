@@ -101,7 +101,7 @@ test("IXC lento ou fora do ar deixa o atendimento sem diagnóstico, sem prender 
   assert.equal(tickets.tickets[0].diagnosis, null);
 });
 
-test("a leitura do IXC usa quatro consultas (com o sinal da fibra) e não expõe senha, IP nem MAC", async () => {
+test("a leitura do IXC usa cinco consultas (com o sinal da fibra e o cadastro, só para saber se tem coordenadas) e não expõe senha, IP nem MAC", async () => {
   const pedidos = [];
   const registros = {
     radusuarios: [{ id: "32844", id_cliente: "21857", id_contrato: "48882", online: "N", ultima_conexao_inicial: "2026-10-12 11:45:21", ultima_conexao_final: "2026-10-13 10:48:39", bairro: "Centro", senha: "segredo", ip: "10.0.0.1", mac: "AA:BB" }],
@@ -112,7 +112,7 @@ test("a leitura do IXC usa quatro consultas (com o sinal da fibra) e não expõe
   const fetcher = async (url) => { const resource = String(url).split("/").at(-1); pedidos.push(resource); return Response.json({ registros: registros[resource] ?? [] }); };
   const provider = new IxcReadonlyProvider({ baseUrl: "https://ixc.invalid", token: "secret", allowedCustomerIds: ["21857"], fetcher });
   const dados = await provider.getServiceDiagnosis("21857", "corr-1");
-  assert.deepEqual(pedidos.sort(), ["cliente_contrato", "radpop_radio_cliente_fibra", "radusuarios", "su_oss_chamado"]);
+  assert.deepEqual(pedidos.sort(), ["cliente", "cliente_contrato", "radpop_radio_cliente_fibra", "radusuarios", "su_oss_chamado"]);
   assert.deepEqual(dados.fiber, [{ loginId: "32844", rxDbm: -30.96, txDbm: 2.1, readAt: "2026-11-18 08:54:03" }]);
   assert.equal(dados.logins[0].online, false);
   assert.equal(dados.logins[0].neighborhood, "Centro");

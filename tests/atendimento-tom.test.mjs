@@ -150,3 +150,22 @@ test("diagnóstico completo: contrato não ativo, login que nunca conectou, OS t
   assert.equal(dois.verdict, "offline");
   assert.equal(dois.openServiceOrderId, null, "OS de outro assunto não é o chamado do problema");
 });
+
+test("localização do WhatsApp: o parser traz latitude e longitude", async () => {
+  const { parseMetaMessages } = await import("../lib/integrations/meta/webhook-parser.ts");
+  const payload = { object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: "1" }, contacts: [{ wa_id: "5579999990000", profile: { name: "X" } }],
+    messages: [{ from: "5579999990000", id: "wamid.L1", timestamp: "1764600000", type: "location", location: { latitude: -10.6834, longitude: -37.4251, name: "Casa" } }] } }] }] };
+  const [message] = parseMetaMessages(payload);
+  assert.equal(message.kind, "location");
+  assert.deepEqual(message.visitPin, { latitude: -10.6834, longitude: -37.4251 });
+});
+
+test("diagnóstico sabe se o endereço da OS tem coordenadas (fonte do login: S cliente, C contrato, N login)", async () => {
+  const { diagnoseConnection } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  const base = { contracts: [{ id: "9", status: "A", internetStatus: "A", trustUnlockActive: false, hasCoordinates: true }], openServiceOrders: [] };
+  assert.equal(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: false, addressSource: "S" }], customerHasCoordinates: false }, []).needsLocation, true);
+  assert.equal(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: false, addressSource: "S" }], customerHasCoordinates: true }, []).needsLocation, undefined);
+  assert.equal(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: false, addressSource: "C" }], customerHasCoordinates: false }, []).needsLocation, undefined, "C usa o contrato, que tem");
+  assert.equal(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: false, addressSource: "N", hasCoordinates: false }] }, []).needsLocation, true);
+  assert.equal(diagnoseConnection({ ...base, logins: [{ id: "1", contractId: "9", online: false, addressSource: "S" }] }, []).needsLocation, undefined, "sem saber, não pede");
+});

@@ -242,7 +242,13 @@ export interface TicketSummary {
   selfService: InvoiceSelfService | null;
   /** Pedido que a IA deixou pronto para a equipe (modo autônomo). */
   intake?: TicketIntake | null;
+  /** Localização que o cliente mandou pelo WhatsApp neste atendimento: vai para a OS. */
+  location?: CustomerLocation | null;
 }
+
+export interface CustomerLocation { latitude: number; longitude: number; at: string }
+/** Link do mapa para o técnico abrir a rota. */
+export const mapsLink = (location: { latitude: number; longitude: number }) => `https://maps.google.com/?q=${location.latitude},${location.longitude}`;
 
 /** Assuntos em que o diagnóstico de conexão ajuda: o problema pode estar no contrato, no login ou na rede. */
 export const DIAGNOSABLE_INTENTS = new Set(["technical_no_connection", "technical_slow", "technical_wifi", "technical_restart"]);

@@ -232,6 +232,13 @@
       "when": 1796152925014,
       "tag": "0032_awesome_kylun",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796156717190,
+      "tag": "0033_steady_professor_monster",
+      "breakpoints": true
     }
   ]
 }

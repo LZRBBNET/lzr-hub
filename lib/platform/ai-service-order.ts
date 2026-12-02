@@ -1,5 +1,6 @@
 import { distanceMeters, safeVisitReference, visitAddressCandidate, visitPin, type VisitAddressProof } from "./visit-address-shared.ts";
 import { sanitizeHandoffText } from "../agent/handoff.ts";
+import { mapsLink } from "./triage-shared.ts";
 import type { ServiceOrderInput } from "../integrations/ixc/write-client.ts";
 import type { IxcServiceDiagnosisData } from "../integrations/ixc/types.ts";
 import { requestServiceOrderOpen, type IxcWriteOperationsRepository } from "./ixc-write-service.ts";
@@ -103,6 +104,8 @@ export interface AiServiceOrderInput {
   contractId?: string;
   verifiedNoConnection?: boolean;
   visitAddressProof?: VisitAddressProof;
+  /** Localização que o cliente mandou pelo WhatsApp: entra na OS (coordenadas e link do mapa). O cadastro não muda. */
+  location?: { latitude: number; longitude: number };
   /**
    * Pode perguntar ao cliente em qual endereço é: só com o titular provado pelo telefone (e o CPF, quando houve).
    * Identificado só pelo CPF, a lista de endereços iria para um número que não é do cadastro.
@@ -253,7 +256,11 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
 
     // O técnico lê isto na OS: sem CPF, e-mail ou telefone, e dizendo quem abriu e por quê.
     const team = `Equipe indicada: ${vehicle === "carro" ? "carro (precisa subir em poste ou telhado, ou não deu para saber)" : "moto (serviço dentro de casa)"}${technicianId ? "" : " — sem técnico definido: o setor distribui"}.`;
-    const message = sanitizeHandoffText(`Aberta pela IA do LZR HUB${input.protocol ? ` (protocolo ${input.protocol})` : ""}, depois de tentar resolver com o cliente pelo WhatsApp.\n${input.summary}\n${team}`).slice(0, 1800);
+    // A localização vai depois da limpeza de dado pessoal: coordenada tem dígitos que o filtro confundiria com documento.
+    const pin = input.location && !input.visitAddressProof ? `\nLocalização enviada pelo cliente no WhatsApp: ${mapsLink(input.location)}` : "";
+    // Pin conferido pelo piloto do Breno (`visitAddressProof`) manda; o pin solto só entra sem ele.
+    if (input.location && !input.visitAddressProof && address) address = { ...address, latitude: String(input.location.latitude), longitude: String(input.location.longitude) };
+    const message = (sanitizeHandoffText(`Aberta pela IA do LZR HUB${input.protocol ? ` (protocolo ${input.protocol})` : ""}, depois de tentar resolver com o cliente pelo WhatsApp.\n${input.summary}\n${team}`).slice(0, 1700) + pin).slice(0, 1800);
     const order: ServiceOrderInput = {
       customerId: input.customerId, contractId: contract.id, subjectId, sectorId: AI_OS_SECTOR, branchId: branchId ?? "", priority: AI_OS_PRIORITY, message,
       loginId: login?.id, technicianId, bestTime: bestTimeCode(input.summary), protocol: input.protocol ?? undefined, address,

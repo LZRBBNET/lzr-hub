@@ -493,12 +493,15 @@ export class IxcReadonlyProvider {
    */
   async getServiceDiagnosis(customerId:string,correlationId:string,confirmedLoginId?:string):Promise<IxcServiceDiagnosisData>{
     this.guard.assertCustomer(customerId);
-    const [logins,contracts,orders]=await Promise.all([
+    const [logins,contracts,orders,customer]=await Promise.all([
       this.read("getConnection",endpoints.getConnection,"id_cliente",customerId,correlationId,50,customerId,{sortname:"radusuarios.id",sortorder:"desc"}),
       this.read("listContracts",endpoints.listContracts,"id_cliente",customerId,correlationId,50,customerId,{sortname:"cliente_contrato.id",sortorder:"desc"}),
       this.read("listServiceOrders",endpoints.listServiceOrders,"id_cliente",customerId,correlationId,20,customerId,{sortname:"su_oss_chamado.data_abertura",sortorder:"desc"}),
+      // Só para saber se o endereço do cadastro tem coordenadas (a OS usa): sem elas, a IA pede a localização ao cliente.
+      this.getCustomerRecord(customerId,correlationId).catch(()=>undefined),
     ]);
     const text=(raw:Record<string,unknown>,key:string)=>{const value=String(raw[key]??"").trim();return value&&!value.startsWith("0000-00-00")?value:undefined;};
+    const coords=(raw:Record<string,unknown>|undefined)=>{if(!raw)return undefined;const lat=Number(String(raw.latitude??"").replace(",",".")),lng=Number(String(raw.longitude??"").replace(",","."));return Number.isFinite(lat)&&Number.isFinite(lng)&&lat!==0&&lng!==0;};
     const own=(raw:Record<string,unknown>)=>String(raw.id_cliente??customerId)===customerId;
     const activeContracts=new Set(contracts.filter((raw)=>own(raw)&&raw.status==="A").map((raw)=>String(raw.id??"")));
     // Sinal óptico da ONU: é o que separa "problema na casa" de "problema na rede". Dos logins dos contratos ativos
@@ -512,8 +515,9 @@ export class IxcReadonlyProvider {
     const dbm=(raw:Record<string,unknown>,key:string)=>{const value=Number(String(raw[key]??"").replace(",","."));return Number.isFinite(value)&&value!==0?value:null;};
     return {
       fiber:fiber.map((raw)=>({loginId:String(raw.id_login),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal"),...(/^0+(?:[.,]0+)?$/.test(String((raw as Record<string, unknown>).sinal_rx??"").trim()) ? {explicitNoSignal:true} : {})})),
-      logins:logins.filter(own).map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null,neverConnected:raw.online==="SS"||(!text(raw,"ultima_conexao_inicial")&&raw.online!=="S"),active:raw.ativo!=="N",lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
-      contracts:contracts.filter(own).map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S"})),
+      logins:logins.filter(own).map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null,neverConnected:raw.online==="SS"||(!text(raw,"ultima_conexao_inicial")&&raw.online!=="S"),active:raw.ativo!=="N",addressSource:text(raw,"endereco_padrao_cliente"),hasCoordinates:coords(raw),lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
+      contracts:contracts.filter(own).map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S",hasCoordinates:coords(raw)})),
+      customerHasCoordinates:coords(customer as Record<string,unknown>|undefined),
       // "F" é finalizada; o resto ainda está na fila de alguém.
       openServiceOrders:orders.filter((raw)=>String(raw.status??"")!=="F").map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),subjectId:text(raw,"id_assunto"),contractId:text(raw,"id_contrato_kit"),openedAt:text(raw,"data_abertura")})),
     };
