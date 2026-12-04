@@ -24,7 +24,7 @@ export type TrustUnlocker = (input: AiTrustUnlockInput) => Promise<TrustUnlockOu
 /** Abre a OS no IXC pelo pedido que a IA montou. Injetado: a triagem não conhece o IXC. */
 export type ServiceOrderOpener = (input: AiServiceOrderInput) => Promise<AiServiceOrderResult | undefined>;
 import {
-  ASK_CPF_TEXT, CPF_REMINDER_TEXT, INVALID_CPF_TEXT, INVOICE_INTENTS, MAX_CPF_ATTEMPTS, MISMATCH_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT,
+  ASK_CPF_TEXT, CPF_REMINDER_TEXT, INVALID_CPF_TEXT, INVOICE_INTENTS, MAX_CPF_ATTEMPTS, MISMATCH_TEXT, SEVERAL_RECORDS_INVOICE_TEXT, UNAVAILABLE_TEXT, VERIFIED_HANDOFF_TEXT,
   billingChoiceText, selectedInvoiceText, extractDocument, type InvoicePreviewItem, type InvoiceSelfService,
 } from "./invoice-self-service-shared.ts";
 import {
@@ -144,7 +144,8 @@ export type CustomerLookup = (phone: string) => Promise<{ id: string } | undefin
 /** A identificação pelo telefone dizendo se o número está em mais de um cadastro (`ambiguous`). */
 export type PhoneIdentify = (phone: string) => Promise<{ id: string } | { ambiguous: true } | undefined>;
 /** O cadastro de um CPF/CNPJ e se o telefone da conversa está nele. `undefined` = documento sem cadastro. */
-export type DocumentLookup = (document: string, phone: string) => Promise<{ id: string; phoneMatches: boolean } | undefined>;
+/** `ambiguous`: o documento está em mais de um cadastro e nada desempata (ver `customerByDocumentWithPhone`). */
+export type DocumentLookup = (document: string, phone: string) => Promise<{ id: string; phoneMatches: boolean } | { ambiguous: true } | undefined>;
 
 /**
  * Quem é o cliente, uma vez por atendimento. O IXC tem limite de consultas por
@@ -441,11 +442,16 @@ function invoiceSteps(repository: TicketRepository, ticket: TicketRow, invoice: 
       };
     }
     if (ambiguous()) {
-      let match: { id: string; phoneMatches: boolean } | undefined;
+      let match: Awaited<ReturnType<DocumentLookup>>;
       try { match = await withinBudget(byDocument!(found.digits, ticket.conversationId), DIAGNOSIS_BUDGET_MS); }
       catch {
         await save({ step: "unavailable", at, attempts }).catch(() => undefined);
         return { text: UNAVAILABLE_TEXT, status: "replied", intent, label: "Conferência do titular" };
+      }
+      // Documento em mais de um cadastro sem desempate: dizer "não bate" acusaria o cliente de errar o próprio CPF.
+      if (match && "ambiguous" in match) {
+        await save({ step: "unavailable", at, attempts }).catch(() => undefined);
+        return { text: SEVERAL_RECORDS_INVOICE_TEXT, status: "replied", intent, label: "Conferência do titular" };
       }
       if (!match?.phoneMatches) {
         await save({ step: "mismatch", at, attempts }).catch(() => undefined);
@@ -775,11 +781,16 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
         { purpose: "service_order", step: "invalid_cpf", at: stamp, attempts });
       return turn(last ? `Não consegui confirmar o CPF. ${team}` : INVALID_CPF_TEXT, !last);
     }
-    let match: { id: string; phoneMatches: boolean } | undefined;
+    let match: Awaited<ReturnType<DocumentLookup>>;
     try { match = await withinBudget(mode.customerByDocument(found.digits, ticket.conversationId), DIAGNOSIS_BUDGET_MS); }
     catch {
       await saveOutcome("failed", "O IXC não respondeu à consulta do CPF: a equipe abre a OS.", { purpose: "service_order", step: "unavailable", at: stamp, attempts });
       return turn(`Não consegui consultar o cadastro agora. ${team}`);
+    }
+    if (match && "ambiguous" in match) {
+      await saveOutcome("blocked", "CPF em mais de um cadastro ativo, sem como saber qual (todos com contrato ativo, ou nenhum): a equipe confere e abre a OS.",
+        { purpose: "service_order", step: "unavailable", at: stamp, attempts });
+      return turn(`Encontrei mais de um cadastro com esse documento. ${team}`);
     }
     if (!match) {
       await saveOutcome("skipped", "Nenhum cadastro no IXC com o CPF informado: a equipe confere e abre a OS.", { purpose: "service_order", step: "mismatch", at: stamp, attempts });

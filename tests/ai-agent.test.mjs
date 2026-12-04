@@ -580,6 +580,19 @@ test("número fora do IXC: o CPF acha o cadastro e a OS sai, mas a identificaç�
   assert.equal(ticket().identification, "cpf_only");
 });
 
+test("CPF em mais de um cadastro sem desempate: não abre OS no escuro e o motivo fica na ficha", async () => {
+  const serviceOrder = async () => { throw new Error("não devia abrir"); };
+  const { receber, textos, ticket } = await montar({ identify: async () => ({ ambiguous: true }), customerByDocument: async () => ({ ambiguous: true }), serviceOrder });
+  await receber("estou sem internet");
+  await receber("a luz LOS ta vermelha");
+  await receber("de tarde");
+  await receber("52998224725");
+  assert.match(textos()[3], /Encontrei mais de um cadastro com esse documento/);
+  assert.equal(ticket().identification, "ambiguous");
+  assert.equal(ticket().intake.serviceOrderStatus, "blocked");
+  assert.match(ticket().intake.serviceOrderDetail, /mais de um cadastro/);
+});
+
 test("CPF sem cadastro: a IA diz que a equipe abre a OS e o motivo fica na ficha", async () => {
   const serviceOrder = async () => { throw new Error("não devia abrir"); };
   const { receber, textos, ticket } = await montar({ identify: async () => ({ ambiguous: true }), customerByDocument: async () => undefined, serviceOrder });

@@ -88,6 +88,21 @@ export function ixcPhoneFormat(raw:string):string|undefined{
  * usado aqui — diferente do documento, onde os dois aparecem.
  */
 const PHONE_FIELD_TIERS = [["telefone_celular","whatsapp"],["fone","telefone_comercial"]] as const;
+/** Acima disto, desempatar pelos contratos custaria uma consulta por cadastro: a equipe decide. */
+const MAX_DOCUMENT_CANDIDATES = 3;
+
+/**
+ * Entre os cadastros com o mesmo CPF/CNPJ: o ativo antes do inativo (o cadastro velho de quem se mudou), e entre eles o
+ * que tem o telefone da conversa. Cada critério só filtra se sobrar alguém — sem nenhum ativo, valem todos.
+ */
+export function narrowDocumentCandidates<T extends {active:boolean;phoneMatches:boolean}>(candidates:T[]):T[]{
+  let pool=candidates;
+  const active=pool.filter((candidate)=>candidate.active);
+  if(active.length)pool=active;
+  const withPhone=pool.filter((candidate)=>candidate.phoneMatches);
+  if(withPhone.length)pool=withPhone;
+  return pool;
+}
 
 export function phoneCandidates(raw:string):string[]{
   let digits=raw.replace(/\D/g,"");
@@ -282,14 +297,43 @@ export class IxcReadonlyProvider {
    * O cadastro deste CPF/CNPJ tem este telefone em algum dos campos de telefone? É o desempate do número que está em
    * mais de um cadastro: o CPF diz qual, o telefone prova que é do mesmo cadastro. Devolve `undefined` sem cadastro
    * com o documento.
+   *
+   * ⚠️ O IXC aceita o mesmo documento em mais de um cadastro (medido em 04/12/2026: 63 de 3.933 documentos numa amostra
+   * de 4.000 cadastros; em 27 deles o mais antigo estava inativo e o novo, ativo). Pegar o primeiro por `id` dava o
+   * cadastro velho, e a OS era recusada por "nenhum contrato ativo". Escolhe pela regra de `narrowDocumentCandidates`;
+   * sobrando mais de um, o que tem contrato ativo; sem como decidir, `{ ambiguous: true }` — escolher no escuro abriria
+   * OS ou mostraria fatura no cadastro de outra unidade.
    */
-  async customerByDocumentWithPhone(document:string,phone:string,correlationId:string):Promise<{id:string;phoneMatches:boolean}|undefined>{
-    const customer=await this.findCustomerByDocument(document,correlationId);
-    if(!customer)return undefined;
-    const record=await this.getCustomerRecord(customer.id,correlationId);
+  async customerByDocumentWithPhone(document:string,phone:string,correlationId:string):Promise<{id:string;phoneMatches:boolean}|{ambiguous:true}|undefined>{
+    const records=await this.customerRecordsByDocument(document,correlationId);
+    if(!records.length)return undefined;
     const wanted=new Set(phoneCandidates(phone).map((value)=>value.replace(/\D/g,"")));
-    const fields=PHONE_FIELD_TIERS.flat().map((field)=>String(record?.[field]??"").replace(/\D/g,"")).filter(Boolean);
-    return {id:customer.id,phoneMatches:fields.some((value)=>wanted.has(value))};
+    const candidates=records.map((raw)=>({
+      id:String(raw.id??"").trim(),
+      active:String(raw.ativo??"").trim().toUpperCase()!=="N",
+      phoneMatches:PHONE_FIELD_TIERS.flat().some((field)=>{const value=String(raw[field]??"").replace(/\D/g,"");return !!value&&wanted.has(value);}),
+    })).filter((candidate)=>candidate.id);
+    let pool=narrowDocumentCandidates(candidates);
+    if(pool.length>1&&pool.length<=MAX_DOCUMENT_CANDIDATES){
+      const withContract=[];
+      for(const candidate of pool)if((await this.listActiveContracts(candidate.id,correlationId)).ids.length)withContract.push(candidate);
+      if(withContract.length)pool=withContract;
+    }
+    return pool.length===1?{id:pool[0].id,phoneMatches:pool[0].phoneMatches}:{ambiguous:true};
+  }
+  /** Todos os cadastros com o documento (até 10), no formato em que o IXC guardou: com máscara ou só dígitos. */
+  private async customerRecordsByDocument(document:string,correlationId:string):Promise<Record<string,unknown>[]>{
+    const digits=document.replace(/\D/g,"");
+    if(digits.length!==11&&digits.length!==14)return [];
+    const masked=digits.length===11
+      ? `${digits.slice(0,3)}.${digits.slice(3,6)}.${digits.slice(6,9)}-${digits.slice(9)}`
+      : `${digits.slice(0,2)}.${digits.slice(2,5)}.${digits.slice(5,8)}/${digits.slice(8,12)}-${digits.slice(12)}`;
+    for(const value of [masked,digits]){
+      const {records}=await this.readPage("listCustomers","cliente","cliente.cnpj_cpf",value,correlationId,10,"",{oper:"=",sortname:"cliente.id"});
+      const own=records.filter((raw)=>String(raw.cnpj_cpf??"").replace(/\D/g,"")===digits);
+      if(own.length)return own;
+    }
+    return [];
   }
   /**
    * UFs e cidades do IXC, para cadastrar cliente.
