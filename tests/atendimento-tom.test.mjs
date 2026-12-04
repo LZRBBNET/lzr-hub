@@ -109,6 +109,19 @@ test("telefone em mais de um cadastro e CPF de cadastro sem este telefone: não 
   assert.match(textos().at(-1), /não bate com o cadastro/);
 });
 
+test("CPF em mais de um cadastro sem desempate: a equipe confere, sem dizer que o documento não bate", async () => {
+  const { receber, textos, ticket } = montar({
+    identify: async () => ({ ambiguous: true }),
+    byDocument: async () => ({ ambiguous: true }),
+  });
+  await receber("Quero a segunda via da fatura");
+  await receber(CPF_CERTO);
+  assert.equal(ticket().ixcCustomerId, null);
+  assert.ok(!textos().some((t) => /PIXDETESTE/.test(t)));
+  assert.match(textos().at(-1), /mais de um cadastro com esse documento/);
+  assert.doesNotMatch(textos().at(-1), /não bate/);
+});
+
 test("cliente que some por 1 hora fecha o protocolo; atendimento com a equipe espera", async () => {
   const { openOrContinueTicket, IDLE_CLOSE_MS } = await import("../lib/platform/triage-service.ts");
   const repo = new MemoryTicketRepository();

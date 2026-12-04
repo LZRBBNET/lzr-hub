@@ -46,6 +46,8 @@ export const ASK_CPF_TEXT = "Claro, já te ajudo com isso! 😊 Para mandar a se
 export const CPF_REMINDER_TEXT = "Fico no aguardo 😊 É só me mandar o CPF (ou CNPJ) do titular do contrato, pode ser com ou sem pontos.";
 export const INVALID_CPF_TEXT = "Esse documento não parece válido. Pode conferir e mandar de novo? Aceito com ou sem pontos e hífen.";
 export const MISMATCH_TEXT = "Esse documento não bate com o cadastro deste número de WhatsApp. Sem problema: um atendente vai te ajudar por aqui, tá bom?";
+/** O CPF está em mais de um cadastro e nada diz qual é o deste número: a equipe confere, sem acusar o cliente de errar. */
+export const SEVERAL_RECORDS_INVOICE_TEXT = "Encontrei mais de um cadastro com esse documento, então vou pedir para um atendente conferir qual é o seu e te enviar a segunda via por aqui, tá bom? 😊";
 export const UNAVAILABLE_TEXT = "Poxa, não consegui consultar seu cadastro agora, a falha é do nosso lado. Um atendente vai te enviar a segunda via por aqui, tá bom?";
 export const VERIFIED_HANDOFF_TEXT = "Prontinho, titular confirmado, obrigado! Um atendente já vai te enviar a segunda via por aqui.";
 
