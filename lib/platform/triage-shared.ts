@@ -206,9 +206,9 @@ export function asksVisitPeriod(text: string): boolean {
 export function visitPeriodChoice(text: string): "manhã" | "tarde" | "qualquer" | undefined {
   const normalized = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/[.!]+$/, "")
     .replace(/^(?:eu prefiro|prefiro|pode ser|fica melhor|melhor) /, "");
-  if (/^(?:(?:de|pela|na) )?manha$/.test(normalized)) return "manhã";
-  if (/^(?:(?:de|a|pela|na) )?tarde$/.test(normalized)) return "tarde";
-  if (/^(?:qualquer(?: horario| periodo)?|tanto faz)$/.test(normalized)) return "qualquer";
+  if (/^(?:(?:de|pela|na) )?manha$|^(?:amanha )?(?:cedo|de manha)$/.test(normalized)) return "manhã";
+  if (/^(?:(?:de|a|pela|na) )?tarde$|^(?:amanha )?(?:a tarde|depois do almoco)$/.test(normalized)) return "tarde";
+  if (/^(?:qualquer(?: horario| periodo)?|tanto faz|sem preferencia)$/.test(normalized)) return "qualquer";
   return undefined;
 }
 export function withLocalVisitPeriod(text: string, at: Date): string {

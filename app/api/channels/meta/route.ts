@@ -523,15 +523,19 @@ async function handleWebhook(request: Request) {
               const [owner, ticket] = await Promise.all([
                 new DbConversationStateRepository(db).get(CHANNEL_NAME, message.phone), tickets.findOpen(CHANNEL_NAME, message.phone),
               ]);
+              const pendingAddress = ticket?.diagnosis?.visitAddressProof;
               if (!officialTechnicalMessage || !botMayReply(owner) || ticket?.id !== input.ticketId ||
                   ticket.stage === "handoff" || ticket.ixcCustomerId !== input.customerId ||
+                  (input.visitAddressProof && (visitPilotEligible || exactAddressRollout) &&
+                    (!input.preferredVisitPeriod || !ticket.diagnosis?.visitAwaitingPeriod ||
+                      pendingAddress?.addressKey !== input.visitAddressProof.addressKey)) ||
                   (await lookupCustomer(message.phone))?.id !== input.customerId)
                 throw new Error("SERVICE_ORDER_SCOPE_CHANGED");
             }
             return openServiceOrder({ baseUrl: ixcConfig.ixcBaseUrl!, token: ixcConfig.ixcToken! }, order, corr);
           },
         }, input);
-        if (result && result.status !== "skipped") {
+        if (result && (result.status !== "skipped" || input.intent === "technical_no_connection")) {
           await logUnauthenticatedAction({
             action: "ixc.write.service_order_open", entity: `customer:${input.customerId}`, result: result.status, correlationId, actorNotApplicable: true,
             reason: `OS pela IA (modo autônomo${input.protocol ? `, protocolo ${input.protocol}` : ""}): ${result.detail}`,

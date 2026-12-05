@@ -23,6 +23,8 @@ test("período ambíguo não confirma a abertura", () => {
   assert.equal(visitPeriodChoice("Prefiro à tarde."), "tarde");
   assert.equal(visitPeriodChoice("Pode ser de manhã"), "manhã");
   assert.equal(visitPeriodChoice("tanto faz"), "qualquer");
-  for (const label of ["não posso à tarde", "qual o horário?", "valeu", "manhã ou tarde"])
+  for (const [label, period] of [["depois do almoço", "tarde"], ["amanhã cedo", "manhã"], ["sem preferência", "qualquer"]])
+    assert.equal(visitPeriodChoice(label), period);
+  for (const label of ["não posso à tarde", "qual o horário?", "valeu", "manhã ou tarde", "amanhã cedo na Rua B, 18", "depois do almoço não"])
     assert.equal(visitPeriodChoice(label), undefined);
 });

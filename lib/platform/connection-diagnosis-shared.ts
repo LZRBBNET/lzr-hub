@@ -89,6 +89,7 @@ export interface ConnectionDiagnosis {
   visitMultiConnectionFinding?: "optical_loss" | "disconnected";
   visitAddressPromptAt?: string;
   visitAwaitingPeriod?: boolean;
+  visitStoppedBeforeWriteAt?: string;
   visitAddressAttempts?: number;
   visitAddressProof?: Omit<VisitAddressProof, "pin">;
   visitPinWasProvided?: boolean;
@@ -100,26 +101,14 @@ export interface ConnectionDiagnosis {
   needsLocation?: boolean;
 }
 
-/**
- * O sinal chega na casa do cliente? Regra do Vinícius (01/12): "sem net" → a IA olha o IXC na hora. Não chega
- * (login fora sem leitura da ONU, ONU sem leitura, ou fibra crítica) → avisa e manda a equipe técnica (OS). Chega
- * (login no ar, ou login fora com a ONU recebendo sinal bom: o problema é o roteador) → perguntas de Wi-Fi e aparelho.
- * `undefined` quando não dá para dizer, ou quando outra coisa explica (bloqueio, massiva, OS já aberta).
- */
-export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined): "missing" | "reaching" | undefined {
+/** Uma sessão desconectada ou sem amostra não é uma medição da fibra. */
+export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined, now = Date.now()): "missing" | "reaching" | undefined {
   if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
-  const level = diagnosis.signal?.level;
-  if (level === "critical") return "missing";
-  if (diagnosis.verdict === "offline") {
-    // Sem leitura (ONU sem resposta, sem fibra) ou login que nunca conectou: o sinal não chega.
-    if (!diagnosis.signal || level === "none") return "missing";
-    // Leitura boa DEPOIS da queda: a fibra chega na ONU, o problema é o roteador ou a conexão. Leitura de antes da queda
-    // não diz nada do agora (02/12: nos 20 clientes caídos medidos, todas eram de antes): a IA pergunta, sem afirmar.
-    return diagnosis.signal.afterDrop === false ? undefined : "reaching";
-  }
-  return "reaching";
+  const optical = diagnosis.visitOpticalEvidence;
+  const stamp = ixcStamp(optical?.readAt);
+  if (!optical || !Number.isFinite(stamp) || stamp > now || now - stamp > SIGNAL_FRESH_MS) return undefined;
+  return optical.signal === "reaching" ? "reaching" : "missing";
 }
-
 
 /** `status_internet` do contrato, como aparece no IXC. */
 export const INTERNET_STATUS: Record<string, string> = {
@@ -210,14 +199,14 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     verdict = "offline";
     next = incident ? "Avisar o cliente da massiva em andamento; não abrir OS individual."
       : order ? `Acompanhar a OS ${order.id} já aberta, em vez de abrir outra.`
-      : signal?.level === "critical" ? "Sinal da fibra crítico com o login fora: problema na fibra ou na rede — reinício não resolve, precisa de técnico (OS)."
-      : signal?.level === "none" ? "ONU sem leitura de sinal: conferir se está ligada na tomada e a luz LOS; LOS vermelha é técnico, senão reinício guiado e depois OS."
+      : signal?.level === "critical" ? "A leitura indicou sinal crítico; confira se é atual e posterior à queda antes de concluir a causa."
+      : signal?.level === "none" ? "Sem medição óptica conclusiva: peça a indicação da luz LOS se isso ajudar, sem afirmar falta de sinal."
       : "Orientar o reinício do equipamento; se não voltar, abrir OS técnica.";
   } else if (login?.online === true) {
     verdict = "online";
     next = order ? `Conexão ativa e OS ${order.id} aberta: acompanhar a OS.`
-      : signal && (signal.level === "critical" || signal.level === "borderline") ? "Conexão ativa, mas com sinal da fibra fraco: explica lentidão e quedas — precisa de técnico para corrigir a fibra."
-      : `Conexão chega até o cliente${signal?.level === "good" ? " com sinal bom" : ""}: o problema está no Wi-Fi ou nos aparelhos — orientar antes de abrir OS.`;
+      : signal && (signal.level === "critical" || signal.level === "borderline") ? "A sessão aparece ativa. Confira a atualidade da leitura de sinal fraco antes de atribuir a causa."
+      : "A sessão aparece conectada, mas isso não confirma que a internet funciona nos aparelhos.";
   } else {
     verdict = "unknown";
     next = "O IXC não deu dado suficiente: o atendente precisa verificar.";
