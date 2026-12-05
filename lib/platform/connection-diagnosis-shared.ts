@@ -80,7 +80,13 @@ export interface ConnectionDiagnosis {
   /** Sinal da fibra na ONU; `null` quando o IXC não tem o dado (cliente sem fibra, leitura que falhou). */
   signal?: FiberSignal | null;
   /** Evidência para uma decisão automática no endereço certo; ausente se houver ambiguidade. */
-  visitOpticalEvidence?: { contractId: string; loginId: string; readAt: string; signal: "missing" | "critical" | "reaching" };
+  visitOpticalEvidence?: { contractId: string; loginId: string; readAt: string; signal: "missing" | "critical" | "reaching";
+    /**
+     * Ausente = leitura óptica da ONU. `carrier_loss` = não há leitura que prove nada, mas o concentrador registrou a queda
+     * do login como perda de portadora (Lost-Carrier) e ele continua fora: o link físico caiu (fibra OU ONU sem energia).
+     * `readAt` é o horário da queda; quem decide se vale agora é `currentOpticalEvidence`, não a idade da queda.
+     */
+    basis?: "carrier_loss" };
   visitEvidence?: { contractId: string; signal: "missing" | "critical" | "reaching" };
   visitTroubleshooting?: boolean;
   visitContractId?: string;
@@ -105,9 +111,36 @@ export interface ConnectionDiagnosis {
 export function signalAtHome(diagnosis: ConnectionDiagnosis | null | undefined, now = Date.now()): "missing" | "reaching" | undefined {
   if (!diagnosis || diagnosis.verdict === "blocked" || diagnosis.verdict === "not_active" || diagnosis.verdict === "unknown" || diagnosis.incident || diagnosis.openServiceOrderId) return undefined;
   const optical = diagnosis.visitOpticalEvidence;
+  // Perda de portadora não é leitura da fibra: aqui ela não promete técnico sozinha (a ONU pode só estar sem energia).
+  if (optical?.basis === "carrier_loss") return undefined;
   const stamp = ixcStamp(optical?.readAt);
   if (!optical || !Number.isFinite(stamp) || stamp > now || now - stamp > SIGNAL_FRESH_MS) return undefined;
   return optical.signal === "reaching" ? "reaching" : "missing";
+}
+
+/** Uma queda por perda de portadora vale como evidência por até 24 h, desde que a sessão tenha sido lida há pouco. */
+export const CARRIER_LOSS_FRESH_MS = 24 * 60 * 60_000;
+
+/**
+ * A evidência do endereço ainda vale para decidir agora? Leitura óptica: 60 min (`SIGNAL_FRESH_MS`). Perda de portadora:
+ * a queda é de horas atrás por natureza, então o que precisa ser recente é a leitura do estado do login (`diagnosis.at`).
+ */
+export function currentOpticalEvidence(diagnosis: ConnectionDiagnosis | null | undefined, now = Date.now()): ConnectionDiagnosis["visitOpticalEvidence"] | undefined {
+  const optical = diagnosis?.visitOpticalEvidence;
+  if (!diagnosis || !optical) return undefined;
+  const readAt = ixcStamp(optical.readAt);
+  if (!Number.isFinite(readAt) || readAt > now) return undefined;
+  if (optical.basis !== "carrier_loss") return now - readAt <= SIGNAL_FRESH_MS ? optical : undefined;
+  const observed = Date.parse(diagnosis.at);
+  return Number.isFinite(observed) && observed <= now && now - observed <= SIGNAL_FRESH_MS && readAt <= observed && observed - readAt <= CARRIER_LOSS_FRESH_MS
+    ? optical : undefined;
+}
+
+/** O que dizer ao cliente sobre a evidência: a perda de portadora nunca é descrita como "falta de sinal". */
+export function opticalFindingText(evidence: { signal: "missing" | "critical" | "reaching"; readAt?: string; basis?: "carrier_loss" }): string {
+  if (evidence.basis === "carrier_loss") return `O IXC registra que a conexão desse endereço caiu${evidence.readAt ? ` em ${when(evidence.readAt)}` : ""} por perda do link com a fibra e ainda não voltou.`;
+  return evidence.signal === "missing" ? "O IXC mostrou que o sinal não está chegando ao seu endereço."
+    : evidence.signal === "critical" ? "O IXC mostrou que o sinal da fibra está muito fraco." : "Entendi, não resolveu com os testes no aparelho.";
 }
 
 /** `status_internet` do contrato, como aparece no IXC. */
@@ -235,8 +268,20 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
       : signal?.level === "good" || signal?.level === "borderline" ? "reaching"
         : login?.online === false && !login.neverConnected && reading?.explicitNoSignal ? "missing" : undefined
     : undefined;
-  const visitOpticalEvidence = addressed && contract?.internetStatus === "A" && opticalObserved && reading?.readAt && login
-    ? { contractId: contract.id, loginId: login.id, readAt: reading.readAt, signal: opticalObserved } as const : undefined;
+  // Sem leitura óptica que prove algo, o concentrador ainda registra POR QUE o login caiu. "Lost-Carrier" é o link físico
+  // perdido (fibra, conector ou ONU sem energia) — evidência de que o problema é no local, não no Wi-Fi nem na cobrança.
+  // Nunca vale contra uma leitura que mostra a fibra chegando, nem com leituras simultâneas divergentes, e só para um login
+  // que já conectou e segue fora. No teste de bancada de 05/12 o login caiu por Lost-Carrier e o IXC não tinha leitura óptica
+  // dele: sem isto a OS era recusada por "falta de evidência" mesmo com o cliente dizendo "luz vermelha, mande o técnico".
+  const carrierLost = login?.online === false && !login.neverConnected && /\blost[-_ ]?carrier\b/i.test(login.disconnectReason ?? "") &&
+    Number.isFinite(dropStamp) && dropStamp <= now && now - dropStamp <= CARRIER_LOSS_FRESH_MS &&
+    !(freshOptical && !consistent);
+  const visitOpticalEvidence = addressed && contract?.internetStatus === "A" && login
+    ? opticalObserved && reading?.readAt
+      ? { contractId: contract.id, loginId: login.id, readAt: reading.readAt, signal: opticalObserved } as const
+      : !opticalObserved && carrierLost && login.lastDisconnectedAt
+        ? { contractId: contract.id, loginId: login.id, readAt: login.lastDisconnectedAt, signal: "missing", basis: "carrier_loss" } as const : undefined
+    : undefined;
   const candidates = input.openServiceOrders.filter((item) => !item.subjectId || TECHNICAL_OS_SUBJECTS.has(item.subjectId));
   const visitOrder = addressed ? candidates.find((item) => item.contractId === contract?.id) : undefined;
   const visitOrderLinkUnknown = addressed && candidates.some((item) => !item.contractId || item.contractId === "0");
@@ -250,7 +295,7 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
           input.logins.filter(item => item.id === linked.id).length !== 1 ||
           input.contracts.filter(item => item.id === account.id).length !== 1) continue;
       const isolated = diagnoseConnection(scopeVisitDiagnosis(input, { contractId: account.id, loginId: linked.id }), incidents, now);
-      if (isolated.visitOpticalEvidence?.signal === "missing") {
+      if (isolated.visitOpticalEvidence?.signal === "missing" && isolated.visitOpticalEvidence.basis !== "carrier_loss") {
         visitMultiConnectionFinding = "optical_loss";
         break;
       }

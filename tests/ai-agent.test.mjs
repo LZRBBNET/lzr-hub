@@ -56,7 +56,7 @@ const n8nPadrao = async (body) => {
   return "NAO_SEI";
 };
 
-async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, visitAddress, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false, verifiedNoConnectionFlow = false } = {}) {
+async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identify, customerByDocument, diagnose, visitAddress, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustSentAt, trustActionUnavailable, onTrustActionStage, offHours = false, verifiedNoConnectionFlow = false, strictOpticalTriage = false } = {}) {
   const docs = new MemoryKnowledgeRepository();
   for (const [title, content] of DOCS) { const doc = await docs.create({ title, category: "geral", content }); await docs.publish(doc.id); }
   const channel = new MemoryChannelRepository();
@@ -72,7 +72,7 @@ async function montar({ n8n = n8nPadrao, lookup = async () => undefined, identif
   // `afterDispatch`: como a rota faz quando a fala é cortesia a uma mensagem que a BBNET disparou — sem triagem.
   const receber = async (text, { afterDispatch, afterDispatchAnswered, visitPin } = {}) => {
     const wamid = `wamid.A${++n}`;
-    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, visitAddress, visitPin, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true, verifiedNoConnectionFlow, internalDiagnosisOnly: false });
+    const triage = afterDispatch ? undefined : await startTriage(tickets, { channel: CHANNEL_NAME, conversationId: CLIENTE, lookup, identify, customerByDocument, diagnose, visitAddress, visitPin, serviceOrder, trustUnlock, invoice, trustIdentity, trustPromptDelivered, trustInboundAt:trustSentAt ? trustSentAt(n) : new Date(Date.now() + n * 1000 - 500).toISOString(), now:Date.now() + n * 1000, offHours, agent: true, verifiedNoConnectionFlow, strictOpticalTriage, internalDiagnosisOnly: false });
     const auto = await metaAutoReplyOptions({
       enabled: true, states, messages: channel, claims, config: metaConfig, channel: CHANNEL_NAME,
       delivery: { begin: async () => "t", finish: async () => {}, settleUncertain: async () => {} },
@@ -1025,4 +1025,75 @@ test("regressão 20261202000100: relato de falta de internet em cadastro bloquea
     assert.equal(ticket().intent, "technical_no_connection");
     assert.equal(ticket().selfService?.step, undefined);
   }
+});
+
+// Bancada de 05/12 (protocolo 20261205000122): "estou sem internet" → endereço → "luz vermelha, mande o técnico" e a IA
+// sempre passava à equipe, sem OS. O IXC tinha o login caído por Lost-Carrier, mas nenhuma leitura óptica dele.
+const carrierDown = ({ contracts = ["9"], reason = "Lost-Carrier", droppedMinutesAgo = 180, online = false, fiber = [] } = {}) => () => Promise.resolve(diagnoseConnection({
+  logins: contracts.map((contractId, i) => ({ id: String(i + 1), contractId, online, neverConnected: false, neighborhood: "Bairro QA",
+    lastDisconnectedAt: new Date(Date.now() - droppedMinutesAgo * 60_000).toISOString(), disconnectReason: reason })),
+  contracts: contracts.map(id => ({ id, status: "A", internetStatus: "A", trustUnlockActive: false })),
+  openServiceOrders: [], fiber,
+}, []));
+const carrierScoped = (options) => (_id, scoped) => scoped ? carrierDown({ ...options, contracts: ["9"] })() : carrierDown({ ...options, contracts: ["9", "10"] })();
+
+test("bancada 05/12: dois contratos, endereço confirmado e login caído por Lost-Carrier sem leitura óptica → abre uma OS", async () => {
+  const orders = [];
+  const proof = { contractId: "9", loginId: "1", addressKey: "fixture" };
+  const { receber, textos, ticket } = await montar({
+    strictOpticalTriage: true, verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+    diagnose: carrierScoped(), visitAddress: async () => proof,
+    serviceOrder: async (input) => { orders.push(input); return { status: "success", orderId: "302099", detail: "OK" }; },
+  });
+  await receber("estou sem internet");
+  assert.match(textos()[0], /rua e o número/);
+  assert.doesNotMatch(textos()[0], /confirmou falta de sinal/);
+  await receber("Rua Exemplo, 48");
+  assert.equal(orders.length, 0, "ainda falta o período");
+  assert.match(textos().at(-1), /caiu em .* por perda do link com a fibra e ainda não voltou/);
+  assert.match(textos().at(-1), /manhã ou (à )?tarde/);
+  assert.doesNotMatch(textos().at(-1), /sinal não está chegando|passar para o suporte|suporte vai conferir/i);
+  await receber("de tarde");
+  assert.equal(orders.length, 1, "uma única OS");
+  assert.equal(orders[0].contractId, "9");
+  assert.deepEqual(orders[0].visitAddressProof, proof);
+  assert.match(textos().at(-1), /Abri a O\.S\. nº 302099/);
+  assert.equal(ticket().stage, "handoff");
+  await receber("de tarde");
+  assert.equal(orders.length, 1, "nunca uma segunda");
+});
+
+test("bancada 05/12: sem Lost-Carrier (outro motivo, queda antiga) e sem leitura, o endereço confirmado continua indo ao suporte sem OS", async () => {
+  for (const options of [{ reason: "User-Request" }, { reason: "" }, { droppedMinutesAgo: 26 * 60 }, { online: true }]) {
+    let writes = 0;
+    const proof = { contractId: "9", loginId: "1", addressKey: "fixture" };
+    const { receber, textos, ticket } = await montar({
+      strictOpticalTriage: true, verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), trustIdentity: async () => ({ id: "71" }),
+      diagnose: carrierScoped(options), visitAddress: async () => proof, serviceOrder: async () => { writes++; return { status: "success", orderId: "1", detail: "OK" }; },
+    });
+    await receber("estou sem internet");
+    await receber("Rua Exemplo, 48");
+    assert.equal(writes, 0, JSON.stringify(options));
+    assert.doesNotMatch(textos().at(-1), /Abri a O\.S\.|caiu em/i, JSON.stringify(options));
+    assert.equal(ticket().stage, "handoff", JSON.stringify(options));
+  }
+});
+
+test("bancada 05/12: sem o fluxo de endereço o cliente com dois contratos vai à equipe, e a ficha diz por que não saiu OS", async () => {
+  let writes = 0;
+  const n8n = async (body) => /técnico|tecnico/i.test(body.question)
+    ? { answer: "Combinado, vou pedir a visita.", state: "request_complete", summary: "Assunto: sem internet\nLuz vermelha\nCliente pediu o técnico" } : n8nPadrao(body);
+  const { receber, textos, ticket } = await montar({
+    n8n, verifiedNoConnectionFlow: true, lookup: async () => ({ id: "71" }), diagnose: carrierDown({ contracts: ["9", "10"] }),
+    serviceOrder: async () => { writes++; return { status: "success", orderId: "1", detail: "OK" }; },
+  });
+  await receber("estou sem internet");
+  assert.equal(ticket().stage, "handoff");
+  await receber("a luz está vermelha, mande o técnico");
+  assert.equal(writes, 0, "sem endereço confirmado não se abre OS de um dos dois contratos");
+  const intake = ticket().intake;
+  assert.ok(intake, "o pedido fica registrado");
+  assert.equal(intake.serviceOrderStatus, "blocked");
+  assert.match(intake.serviceOrderDetail, /mais de um contrato ativo.*endereço.*não foi confirmado|já foi passado à equipe/);
+  assert.doesNotMatch(textos().at(-1), /abri a ordem|Abri a O\.S\./i);
 });

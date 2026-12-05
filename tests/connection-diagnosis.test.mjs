@@ -176,3 +176,59 @@ test("vários contratos: constata sinal apenas com leitura válida do mesmo logi
   assert.equal(read([fiber],[...logins,{id:"103",contractId:"11",online:true}]).visitMultiConnectionFinding,undefined);
   assert.equal(read([fiber],logins,[{...contracts[0],internetStatus:"FA"},contracts[1]]).visitMultiConnectionFinding,undefined);
 });
+
+// Teste de bancada de 05/12: o login caiu por Lost-Carrier e o IXC não tinha leitura óptica dele. Sem leitura, a OS era
+// recusada por "falta de evidência" mesmo com contrato e login confirmados. A perda de portadora é evidência do link
+// físico — mas não é leitura da fibra, e por isso nunca vira "falta de sinal" nem promete técnico sozinha.
+test("perda de portadora sem leitura óptica: evidência do endereço, marcada como tal, e nunca 'falta de sinal'", async () => {
+  const { currentOpticalEvidence, opticalFindingText, signalAtHome, CARRIER_LOSS_FRESH_MS } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  // 15:13Z = 12:13 em Brasília; o IXC grava hora local, sem fuso.
+  const now = Date.parse("2026-12-05T15:13:00Z");
+  const contracts = [{ id: "11", status: "A", internetStatus: "A", trustUnlockActive: false }];
+  const login = (extra = {}) => ({ id: "101", contractId: "11", online: false, lastDisconnectedAt: "2026-12-05 09:01:49", disconnectReason: "Lost-Carrier", ...extra });
+  const read = (logins, fiber = [], at = now) => diagnoseConnection({ contracts, logins, fiber, openServiceOrders: [] }, [], at);
+
+  const found = read([login()]);
+  assert.deepEqual(found.visitOpticalEvidence, { contractId: "11", loginId: "101", readAt: "2026-12-05 09:01:49", signal: "missing", basis: "carrier_loss" });
+  assert.equal(signalAtHome(found, now), undefined, "perda de portadora não promete técnico sozinha");
+  assert.ok(currentOpticalEvidence(found, now), "vale para decidir agora");
+  assert.equal(currentOpticalEvidence(found, now + 61 * 60_000), undefined, "o diagnóstico guardado envelhece em 60 min, como a leitura óptica");
+  const text = opticalFindingText(found.visitOpticalEvidence);
+  assert.match(text, /caiu em 05\/12\/2026 09:01 por perda do link com a fibra e ainda não voltou/);
+  assert.doesNotMatch(text, /sinal não está chegando|falta de sinal/i);
+
+  // O mesmo vale com "Lost_Carrier" e com leitura zero sem marca de ausência (inconclusiva por si).
+  assert.equal(read([login({ disconnectReason: "NAS lost_carrier" })]).visitOpticalEvidence?.basis, "carrier_loss");
+  assert.equal(read([login()], [{ loginId: "101", rxDbm: null, txDbm: null, readAt: "2026-12-05 12:05:00" }]).visitOpticalEvidence?.basis, "carrier_loss");
+
+  // Nada de evidência: outro motivo, conexão ativa, nunca conectou, queda antiga ou sem data.
+  for (const other of [login({ disconnectReason: "User-Request" }), login({ disconnectReason: "" }), login({ disconnectReason: undefined }),
+    login({ online: true }), login({ neverConnected: true }), login({ lastDisconnectedAt: "2026-12-04 08:00:00" }), login({ lastDisconnectedAt: undefined }),
+    login({ lastDisconnectedAt: "2026-12-06 09:00:00" })])
+    assert.equal(read([other]).visitOpticalEvidence?.basis, undefined, JSON.stringify(other));
+  assert.equal(CARRIER_LOSS_FRESH_MS, 24 * 60 * 60_000);
+
+  // A leitura óptica, quando existe, manda: sinal chegando desmente a queda; ausência marcada é leitura de verdade.
+  const reaching = read([login()], [{ loginId: "101", rxDbm: -19, txDbm: null, readAt: "2026-12-05 12:05:00" }]);
+  assert.equal(reaching.visitOpticalEvidence?.signal, "reaching");
+  assert.equal(reaching.visitOpticalEvidence?.basis, undefined);
+  const explicit = read([login()], [{ loginId: "101", rxDbm: null, txDbm: null, readAt: "2026-12-05 12:05:00", explicitNoSignal: true }]);
+  assert.equal(explicit.visitOpticalEvidence?.signal, "missing");
+  assert.equal(explicit.visitOpticalEvidence?.basis, undefined);
+  // Leituras simultâneas divergentes não permitem afirmar nada — nem pela portadora.
+  const tie = [{ loginId: "101", rxDbm: null, txDbm: null, readAt: "2026-12-05 12:05:00", explicitNoSignal: true },
+    { loginId: "101", rxDbm: -18, txDbm: null, readAt: "2026-12-05 12:05:00" }];
+  assert.equal(read([login()], tie).visitOpticalEvidence, undefined);
+  // Leitura de antes da queda não diz nada do que houve depois: a portadora segue valendo.
+  assert.equal(read([login()], [{ loginId: "101", rxDbm: -19, txDbm: null, readAt: "2026-12-05 08:30:00" }]).visitOpticalEvidence?.basis, "carrier_loss");
+});
+
+test("perda de portadora em um de dois contratos não vira 'falta de sinal confirmada' na pergunta do endereço", async () => {
+  const { multiContractOutageQuestion } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  const now = Date.parse("2026-12-05T15:13:00Z");
+  const contracts = [{ id: "11", status: "A", internetStatus: "A", trustUnlockActive: false }, { id: "12", status: "A", internetStatus: "A", trustUnlockActive: false }];
+  const logins = [{ id: "101", contractId: "11", online: false, lastDisconnectedAt: "2026-12-05 09:01:49", disconnectReason: "Lost-Carrier" }, { id: "102", contractId: "12", online: true }];
+  const outcome = diagnoseConnection({ contracts, logins, fiber: [], openServiceOrders: [] }, [], now);
+  assert.equal(outcome.visitMultiConnectionFinding, "disconnected");
+  assert.doesNotMatch(multiContractOutageQuestion(outcome.visitMultiConnectionFinding), /confirmou falta de sinal/);
+});
