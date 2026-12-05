@@ -485,3 +485,30 @@ test("dois endereços: a escrita reconsulta apenas o login confirmado e exige lo
   assert.notEqual((await openAiServiceOrder(deps, input)).status, "success");
   assert.equal(sent.length, writes, "a divergência após escrita nunca autoriza reentregar a ordem");
 }));
+
+// Bancada de 05/12: o login caiu por Lost-Carrier e o IXC não tinha leitura óptica dele. A OS era recusada com
+// "Não confirmei leitura óptica atual"; a perda de portadora do login certo, ainda fora, é evidência suficiente — e só ela.
+test("Meta: perda de portadora do login certo, sem leitura óptica, libera a OS; outro motivo, login errado ou queda antiga não", async () => withWrite(async () => {
+  const now = new Date("2026-12-03T13:50:00Z");
+  const sent = [];
+  const p = provider();
+  const original = await p.getServiceDiagnosis();
+  let login = { ...original.logins[0], online: false, lastDisconnectedAt: "2026-12-03 10:46:00", disconnectReason: "Lost-Carrier" };
+  let fiber = [];
+  p.getServiceDiagnosis = async () => ({ ...original, logins: [login], fiber });
+  const deps = { enabled: true, requireCurrentOpticalEvidence: true, provider: p, ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "qa", now: () => now };
+
+  for (const bad of [{ disconnectReason: "User-Request" }, { disconnectReason: "" }, { lastDisconnectedAt: "2026-12-01 10:46:00" }, { online: true }]) {
+    login = { ...original.logins[0], online: false, lastDisconnectedAt: "2026-12-03 10:46:00", disconnectReason: "Lost-Carrier", ...bad };
+    const refused = await openAiServiceOrder(deps, INPUT);
+    assert.equal(refused.status, "blocked", JSON.stringify(bad));
+    assert.match(refused.detail, /leitura óptica atual/);
+  }
+  assert.equal(sent.length, 0);
+
+  login = { ...original.logins[0], online: false, lastDisconnectedAt: "2026-12-03 10:46:00", disconnectReason: "Lost-Carrier" };
+  const ok = await openAiServiceOrder(deps, INPUT);
+  assert.equal(ok.status, "success", ok.detail);
+  assert.equal(sent.length, 1, "uma única OS");
+  assert.equal(sent[0].loginId, "32844");
+}));

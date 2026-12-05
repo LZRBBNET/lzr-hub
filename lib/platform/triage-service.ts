@@ -10,7 +10,7 @@ import { BILLING_DISPUTE_REPLY } from "./reply-templates-shared.ts";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { supportTickets } from "../../db/schema.ts";
-import { diagnoseConnection, signalAtHome, SIGNAL_FRESH_MS, scopeVisitDiagnosis, type ConnectionDiagnosis, type DiagnosisInput } from "./connection-diagnosis-shared.ts";
+import { currentOpticalEvidence, diagnoseConnection, opticalFindingText, signalAtHome, scopeVisitDiagnosis, type ConnectionDiagnosis, type DiagnosisInput } from "./connection-diagnosis-shared.ts";
 import type { IncidentsRepository } from "./incidents-service.ts";
 import type { TriageHooks, TriageTurn } from "./n8n-channel-service.ts";
 import type { Intent } from "../agent/types.ts";
@@ -663,11 +663,16 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
     if (selfService) ticket.selfService = selfService;
     await repository.update(ticket.id, { ...(intakeNow ? { intake: intakeNow } : {}), ...(selfService ? { selfService } : {}) }).catch(() => undefined);
   };
+  const ADDRESS_UNCONFIRMED_DETAIL = "O.S. não aberta: o cadastro tem mais de um contrato ativo e o endereço da visita ainda não foi confirmado e ligado a um contrato e login. A equipe confirma o endereço com o cliente e abre a O.S.";
+  const HANDED_TO_TEAM_DETAIL = "O.S. não aberta: o atendimento já foi passado à equipe (conferência do endereço ou do sinal). A equipe decide e abre a O.S.";
   const runServiceOrder = async (intent: string, contractId?: string, verifiedNoConnection?: boolean, visitAddressProof?: VisitAddressProof, preferredVisitPeriod?: "manhã" | "tarde" | "qualquer"): Promise<ServiceOrderReply | undefined> => {
     if (!mode.serviceOrder || !intakeNow || !ticket.ixcCustomerId) return undefined;
     // Não permitir que a ficha legada ou uma escolha do modelo contorne a confirmação do endereço.
     if (!visitAddressProof && (ticket.intent === "technical_no_connection" || intent === "technical_no_connection") &&
-        (diagnosisNow?.visitActiveContracts ?? 0) > 1) return undefined;
+        (diagnosisNow?.visitActiveContracts ?? 0) > 1) {
+      await saveOutcome("blocked", ADDRESS_UNCONFIRMED_DETAIL);
+      return undefined;
+    }
     let result: AiServiceOrderResult | undefined;
     try {
       // A localização que o cliente mandou neste atendimento (lida agora: pode ter chegado depois da abertura do turno).
@@ -750,8 +755,7 @@ export function triageHooks(repository: TicketRepository, ticket: TicketRow, dia
           ...fresh, visitAddressProof: proof, visitAwaitingFinalPin: true, visitAddressPromptAt: at().toISOString(),
         }, intent }); } };
     }
-    const finding = evidence.signal === "missing" ? "O IXC mostrou que o sinal não está chegando ao seu endereço."
-      : evidence.signal === "critical" ? "O IXC mostrou que o sinal da fibra está muito fraco." : "Entendi, não resolveu com os testes no aparelho.";
+    const finding = opticalFindingText({ ...(evidence as { basis?: "carrier_loss"; readAt?: string }), signal: evidence.signal });
     const team = await repository.findOpen(ticket.channel, ticket.conversationId);
     if (team?.id !== ticket.id || team.stage === "handoff") return turn("A equipe de suporte está com seu atendimento.", true);
     if (mode.strictOpticalTriage && proof && !period) {
@@ -1039,6 +1043,9 @@ Melhor período: ${period}` : "")).slice(0, 500), at: at().toISOString() };
         diagnosisNow = diagnosis;
         const optical = diagnosis.visitOpticalEvidence;
         if (optical && !diagnosis.incident && diagnosis.verdict === "offline") {
+          if (optical.signal === "missing" && optical.basis === "carrier_loss")
+            return { text: `${opticalFindingText(optical)} ${visitPeriodQuestion(at())}`,
+              status: "waiting_customer", intent: classified.intent, label: "Queda por perda de link: visita técnica" };
           if (optical.signal === "missing")
             return { text: diagnosis.needsLocation && !ticket.location ? NO_SIGNAL_LOCATION_TEXT : `Dei uma olhada aqui no sistema e vi que o sinal da internet não está chegando na sua casa. ${visitPeriodQuestion(at())}`,
               status: "waiting_customer", intent: classified.intent, label: "Sem sinal confirmado: visita técnica" };
@@ -1101,16 +1108,14 @@ Melhor período: ${period}` : "")).slice(0, 500), at: at().toISOString() };
     context: () => {
       const strict = mode.strictOpticalTriage && (strictNoConnectionTurn || ticket.intent === "technical_no_connection");
       const multipleWithoutExactMatch = (diagnosisNow?.visitActiveContracts ?? 0) > 1 && !diagnosisNow?.visitAddressProof;
-      const optical = diagnosisNow?.visitOpticalEvidence;
-      const opticalAt = optical?.readAt ? Date.parse(optical.readAt.trim().replace(" ", "T") +
-        (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(optical.readAt.trim()) ? "-03:00" : "")) : NaN;
-      const currentOptical = optical && at().valueOf() >= opticalAt && at().valueOf() - opticalAt <= SIGNAL_FRESH_MS ? optical : undefined;
+      const currentOptical = currentOpticalEvidence(diagnosisNow, at().valueOf());
       const facts = mode.internalDiagnosisOnly || !diagnosisNow ? [] : multipleWithoutExactMatch
         ? ["O cadastro tem mais de um endereço. Não associe o diagnóstico do IXC a um endereço que ainda não foi confirmado."] : strict
         ? currentOptical ? [
           currentOptical.signal === "reaching" ? "Leitura óptica recente no login certo: o sinal da fibra chega. Isso não confirma que a internet funciona nem que o defeito esteja no Wi-Fi." :
             currentOptical.signal === "critical" ? "Leitura óptica recente no login certo: o sinal da fibra está fraco." :
-              "Ausência de sinal óptico registrada após a queda no login certo.",
+              currentOptical.basis === "carrier_loss" ? "O concentrador registrou perda de portadora (Lost-Carrier) no login certo e a conexão não voltou. Não há leitura óptica: pode ser fibra ou ONU sem energia — não afirme qual das duas." :
+                "Ausência de sinal óptico registrada após a queda no login certo.",
           "Sessão de internet: " + (diagnosisNow.verdict === "online" ? "conectada" : diagnosisNow.verdict === "offline" ? "desconectada" : "não confirmada") + ".",
         ] : ["Não confirme o sinal nem a causa: falta uma leitura atual para o endereço afetado."]
         : [...diagnosisNow.facts, `Leitura do sistema: ${diagnosisNow.next}`];
@@ -1149,7 +1154,11 @@ Melhor período: ${period}` : "")).slice(0, 500), at: at().toISOString() };
     openServiceOrder: async (intent) => {
       if (!mode.serviceOrder || !intakeNow) return undefined;
       if ((ticket.intent === "technical_no_connection" || intent === "technical_no_connection") &&
-          (ticket.stage === "handoff" || (diagnosisNow?.visitActiveContracts ?? 0) > 1)) return undefined;
+          (ticket.stage === "handoff" || (diagnosisNow?.visitActiveContracts ?? 0) > 1)) {
+        // Antes era um return mudo: o cliente pedia o técnico, nada acontecia e a ficha não dizia por quê (bancada de 05/12).
+        await saveOutcome("blocked", ticket.stage === "handoff" && (diagnosisNow?.visitActiveContracts ?? 0) <= 1 ? HANDED_TO_TEAM_DETAIL : ADDRESS_UNCONFIRMED_DETAIL);
+        return undefined;
+      }
       if (!known()) {
         if (!intent.startsWith("technical_")) return undefined;
         // Sem cadastro certo pelo telefone a OS não tem em quem nascer: a IA pede o CPF e abre na resposta seguinte.
