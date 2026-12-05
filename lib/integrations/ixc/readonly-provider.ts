@@ -452,10 +452,11 @@ export class IxcReadonlyProvider {
     const fiberLogins=(candidates.length||confirmedLoginId?candidates:logins.slice(0,1)).map((raw)=>String(raw.id??"")).filter(Boolean);
     const fiber=(await Promise.all(fiberLogins.map((loginId)=>this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId)
       .then((rows)=>rows.map((raw)=>({...raw,id_login:raw.id_login??loginId}))).catch(()=>[])))).flat();
-    // "0.00" é o IXC sem leitura (ONU desligada ou sem fibra), não um sinal perfeito.
+    // O IXC documenta 0.00 como ausência de sinal OU de leitura, dependendo da OLT.
+    // Nem Rx/Tx a zero com timestamp recente é um evento óptico explícito.
     const dbm=(raw:Record<string,unknown>,key:string)=>{const value=Number(String(raw[key]??"").replace(",","."));return Number.isFinite(value)&&value!==0?value:null;};
     return {
-      fiber:fiber.map((raw)=>({loginId:String(raw.id_login),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal"),...(/^0+(?:[.,]0+)?$/.test(String((raw as Record<string, unknown>).sinal_rx??"").trim()) ? {explicitNoSignal:true} : {})})),
+      fiber:fiber.map((raw)=>({loginId:String(raw.id_login),rxDbm:dbm(raw,"sinal_rx"),txDbm:dbm(raw,"sinal_tx"),readAt:text(raw,"data_sinal")})),
       logins:logins.filter(own).map((raw)=>({id:String(raw.id??""),contractId:text(raw,"id_contrato"),online:raw.online==="S"?true:raw.online==="N"||raw.online==="SS"?false:null,neverConnected:raw.online==="SS"||(!text(raw,"ultima_conexao_inicial")&&raw.online!=="S"),active:raw.ativo!=="N",addressSource:text(raw,"endereco_padrao_cliente"),hasCoordinates:coords(raw),lastConnectedAt:text(raw,"ultima_conexao_inicial"),lastDisconnectedAt:text(raw,"ultima_conexao_final"),disconnectReason:text(raw,"motivo_desconexao"),neighborhood:text(raw,"bairro")})),
       contracts:contracts.filter(own).map((raw)=>({id:String(raw.id??""),status:String(raw.status??""),internetStatus:String(raw.status_internet??""),trustUnlockActive:raw.desbloqueio_confianca_ativo==="S",hasCoordinates:coords(raw)})),
       customerHasCoordinates:coords(customer as Record<string,unknown>|undefined),

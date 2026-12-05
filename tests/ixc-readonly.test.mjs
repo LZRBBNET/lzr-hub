@@ -270,14 +270,18 @@ test("diagnóstico de vários endereços lê o login desconectado antes dos trê
       if (endpoint === "cliente") rows = [{ id: customerId }];
       if (endpoint === "radpop_radio_cliente_fibra") {
         reads.push(query.query);
-        rows = [{ id_login: query.query, sinal_rx: query.query === "41" ? "0.00" : "-19.0", data_sinal: "2026-12-04 19:28:00" }];
+        rows = [{ id_login: query.query, sinal_rx: query.query === "41" ? "0.00" : "-19.0", sinal_tx: query.query === "41" ? "0.00" : "1.0", data_sinal: "2026-12-04 19:28:00" }];
       }
       return Response.json({ total: rows.length, registros: rows });
     } });
   const result = await provider.getServiceDiagnosis(customerId, "multi");
   assert.deepEqual(reads, ["41", "44", "43"]);
   const { diagnoseConnection } = await import("../lib/platform/connection-diagnosis-shared.ts");
-  assert.equal(diagnoseConnection(result, [], now).visitMultiConnectionFinding, "optical_loss");
+  assert.equal(diagnoseConnection(result, [], now).visitMultiConnectionFinding, "disconnected",
+    "Rx/Tx zero com data posterior à queda não comprova perda de fibra");
+  const exact = await provider.getServiceDiagnosis(customerId, "same-address", "41");
+  const { scopeVisitDiagnosis } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  assert.equal(diagnoseConnection(scopeVisitDiagnosis(exact, {contractId:"41", loginId:"41"}), [], now).visitOpticalEvidence, undefined);
   reads.length = 0;
   await provider.getServiceDiagnosis(customerId, "selected", "42");
   assert.deepEqual(reads, ["42"]);
