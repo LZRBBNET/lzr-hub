@@ -1,10 +1,10 @@
 import { MAX_VISIT_PILOT_CONTRACTS, visitAddressPilot } from "@/lib/platform/visit-address-pilot";
 import { DbConversationDelivery } from "@/lib/platform/conversation-delivery-service";
 import { NextResponse } from "next/server";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getDb } from "@/db";
 import { claimTechnicalFollowup, reserveTechnicalInbound } from "@/lib/platform/technical-inbound-repository";
-import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, WELCOME_OS_FOOTER, isAutomatedReply, isCourtesyAfterDispatch, isDispatchQuestion, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
+import { CHANNEL_NAME, D1ChannelRepository, MAX_MESSAGE_LENGTH, WELCOME_OS_FOOTER, isAutomatedReply, isCourtesyAfterDispatch, isDispatchQuestion, queuedTicketFollowupKind, queuedTicketAnchor, processChannelMessage, recordUnsupportedMessage } from "@/lib/platform/n8n-channel-service";
 import { DbContactsRepository, rememberContactName } from "@/lib/platform/channel-contacts";
 import { DbDeliveryRepository, applyStatuses } from "@/lib/platform/delivery-status-service";
 import { DbReplyTemplatesRepository, loadOverrides } from "@/lib/platform/reply-templates-service";
@@ -15,7 +15,8 @@ import { parseMetaMessages, parseMetaStatuses, parseMetaWebhook, signatureIsVali
 import { DbConversationStateRepository, botMayReplyNow } from "@/lib/platform/conversation-state-service";
 import { DbReplyRepository } from "@/lib/platform/attendant-reply-service";
 import { metaAutoReplyOptions, metaAutoReplySender } from "@/lib/platform/meta-auto-reply-service";
-import { metaSendConfigFromEnv, sendContactCard, sendTemplateMessage, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+import { metaSendConfigFromEnv, sendContactCard, sendTemplateMessage, sendTextMessage } from "@/lib/integrations/meta/cloud-client";
+
 import { DbStaffNotifyRepository, notifyOsOpened } from "@/lib/platform/staff-notify-service";
 import { DbBillingApologyRepository, notifyRedirect } from "@/lib/platform/billing-apology-service";
 import type { MetaInbound } from "@/lib/integrations/meta/webhook-parser";
@@ -35,7 +36,7 @@ import { trustScopeStage, trustStageMarker, type TrustActionStage } from "@/lib/
 import { botMayReply, windowOpen } from "@/lib/platform/conversation-state-shared";
 import { ownerFinanceAnchor, ownerFinanceInbound, ownerFinancePilotScope, ownerFinancePilotTraffic, OWNER_FINANCE_REPLY, planOwnerFinancePilot,
   reserveOwnerFinanceInbound, ownerFinanceScopeMaySpeak } from "@/lib/platform/owner-finance-pilot";
-import { isBusinessHours } from "@/lib/platform/triage-shared";
+import { isBusinessHours, withLocalVisitPeriod } from "@/lib/platform/triage-shared";
 import { askDoubtBot, doubtBotAnswerer, doubtBotConfigFromEnv } from "@/lib/platform/doubt-bot-service";
 import { DbKnowledgeRepository } from "@/lib/platform/knowledge-service";
 import { openAiServiceOrder } from "@/lib/platform/ai-service-order";
@@ -44,6 +45,8 @@ import { DbTechnicianRoutesRepository } from "@/lib/platform/technician-routes-s
 import { openServiceOrder, trustUnlock } from "@/lib/integrations/ixc/write-client";
 import { aiTrustUnlock } from "@/lib/platform/ai-trust-unlock";
 import { logUnauthenticatedAction } from "@/lib/platform/audit-log";
+import { isPilotAddressReply, ownerSupportPilot, ownerSupportPilotCustomer, readonlyAddressDiagnosis, readonlySupportResult } from "@/lib/platform/owner-support-readonly-pilot";
+import { ownerSupportPilotWindow } from "@/lib/platform/owner-support-pilot-window";
 
 /**
  * Webhook oficial do **WhatsApp Business Platform (Cloud API)**.
@@ -58,6 +61,8 @@ import { logUnauthenticatedAction } from "@/lib/platform/audit-log";
 /** Marca na tela que a fala do cliente era áudio: o atendente sabe que pode haver erro de transcrição. */
 const AUDIO_TRANSCRIBED_PREFIX = "[Áudio transcrito]";
 const metaEnabled = () => process.env.FEATURE_META_WHATSAPP === "true";
+const DIRECT_HUMAN_TEST_FROM = 0;
+const DIRECT_HUMAN_TEST_UNTIL = 0;
 const autoReplyEnabled = () => process.env.FEATURE_N8N_AUTOREPLY === "true";
 /** A IA manda vencimento, valor e linha digitável ao cliente. Nasce desligada, como toda flag com efeito no mundo. */
 const aiInvoiceEnabled = () => process.env.FEATURE_AI_INVOICE === "true";
@@ -180,6 +185,88 @@ async function handleWebhook(request: Request) {
       }
     }
     const correlationId = randomUUID();
+    // Publicação privada: este caminho não carrega a IA de cobrança e não tem função de escrita do IXC.
+    const pilotScope = () => ownerSupportPilotCustomer(ownerSupportPilotWindow, process.env, original, sendConfig?.phoneNumberId);
+    const pilotCustomer = pilotScope();
+    const pilotOpening = !!ownerSupportPilot(ownerSupportPilotWindow, process.env, original, sendConfig?.phoneNumberId);
+    const pilotReplies = new DbReplyRepository(db);
+    const stageKey = `support-address-pilot:${ownerSupportPilotWindow.from}:opening`;
+    const openingState = !pilotOpening && pilotCustomer ? await pilotReplies.claimState(stageKey).catch(() => undefined) : undefined;
+    const pilotAddress = openingState?.status === "sent" && original.kind === "text" &&
+      isPilotAddressReply(original.text, original.sentAt, Number(openingState.context));
+    if (pilotCustomer && sendConfig && (pilotOpening || pilotAddress)) {
+      try {
+        const open = await tickets.findOpen(CHANNEL_NAME, original.phone);
+        const gates = currentTicketGates(open);
+        const state = await new DbConversationStateRepository(db).get(CHANNEL_NAME, original.phone);
+        const stale = state?.status === "resolved" && !(Date.parse(original.sentAt ?? "") > Date.parse(state.resolvedAt ?? ""));
+        if (stale || gates.humanHandoff || !botMayReply(state) || pilotScope() !== pilotCustomer) {
+          console.info("lzr.owner_support_pilot", "held");
+          results.push({ status: "internal_signal_probe_held" });
+          continue;
+        }
+        const replies = pilotReplies;
+        const turnKey = pilotOpening ? stageKey : `support-address-pilot:${ownerSupportPilotWindow.from}:address`;
+        if (!await replies.claim(turnKey, CHANNEL_NAME, original.phone)) {
+          results.push({ status: "internal_signal_probe_duplicate" });
+          continue;
+        }
+        const { provider, config } = getIxcRuntime();
+        let outcome = pilotOpening ? readonlySupportResult(undefined) :
+          { code: "address_no_read", text: "Não consegui confirmar o cadastro no IXC agora. Não consultei outro endereço nem abri O.S." };
+        let ixcRead = false;
+        if (provider && config.ixcMode === "staging-readonly" &&
+            (process.env.FEATURE_SYNTHETIC_INVOICES === undefined || process.env.FEATURE_SYNTHETIC_INVOICES === "false")) {
+          const matched = await provider.matchCustomerByPhone(original.phone, correlationId).catch(() => undefined);
+          if (matched?.kind === "one" && matched.customer.id === pilotCustomer && pilotScope() === pilotCustomer) {
+            const diagnose = ixcDiagnose(provider, new DbIncidentsRepository(db), correlationId);
+            if (pilotOpening) {
+              const ids = await provider.listActiveContracts(pilotCustomer, correlationId).catch(() => undefined);
+              if (ids?.complete && ids.ids.length > 1) {
+                ixcRead = true;
+                outcome = { code: "multiple", text: "Vi que você tem mais de um endereço com a BB NET. Qual é a rua e o número do endereço que está sem internet?" };
+              } else if (ids?.complete && ids.ids.length === 1 && pilotScope() === pilotCustomer) {
+                const diagnosis = await diagnose(pilotCustomer).catch(() => undefined);
+                ixcRead = !!diagnosis;
+                outcome = readonlySupportResult(diagnosis);
+              }
+            } else {
+              outcome = await readonlyAddressDiagnosis(original.text, (text) => ixcVisitAddress(provider, correlationId)(pilotCustomer, text),
+                async ({ contractId, loginId, addressKey }) => {
+                  const diagnosis = await diagnose(pilotCustomer, { contractId, loginId, addressKey });
+                  ixcRead = !!diagnosis;
+                  return diagnosis;
+                }, () => pilotScope() === pilotCustomer);
+            }
+          }
+        }
+        const guardedConfig = { ...sendConfig, fetcher: (url: RequestInfo | URL, options?: RequestInit) => {
+          const payload = JSON.parse(String(options?.body ?? "{}")) as { to?: string; type?: string; text?: { body?: string } };
+          if (pilotScope() !== pilotCustomer || payload.to !== original.phone || payload.type !== "text" || payload.text?.body !== outcome.text)
+            return Promise.reject(new Error("OWNER_SUPPORT_PILOT_SCOPE_CHANGED"));
+          return fetch(url, { ...options, redirect: "error" });
+        } };
+        const send = metaAutoReplySender({
+          claims: replies, channel: CHANNEL_NAME, customerMessageAt: original.sentAt, config: guardedConfig,
+          delivery: new DbConversationDelivery(db, async (tx, scopeChannel, number) => scopeChannel === CHANNEL_NAME &&
+            number === original.phone && pilotScope() === pilotCustomer &&
+            !currentTicketGates(await new DbTicketRepository(tx).findOpen(scopeChannel, number)).humanHandoff),
+        });
+        const receipt = await send({ conversationId: original.phone, inboundMessageId: original.messageId, text: outcome.text });
+        if (receipt.sent && receipt.messageId && pilotOpening && outcome.code === "multiple")
+          await replies.setClaimState(stageKey, { status: "sent", messageId: receipt.messageId, context: String(Date.now()) });
+        console.info("lzr.owner_support_address_pilot", outcome.code, ixcRead ? "ixc-read" : "ixc-unconfirmed",
+          receipt.sent ? "meta-accepted" : "not-confirmed");
+        if (receipt.sent && receipt.messageId)
+          await channel.saveMessages(CHANNEL_NAME, original.phone, [{ role: "agent", content: outcome.text,
+            correlationId, externalMessageId: receipt.messageId, sentBy: "ia" }]).catch(() => undefined);
+        results.push({ status: receipt.sent ? "internal_signal_probe_accepted" : "internal_signal_probe_held" });
+      } catch {
+        console.info("lzr.owner_support_pilot", "held");
+        results.push({ status: "internal_signal_probe_held" });
+      }
+      continue;
+    }
     // Quem recebeu a cobrança indevida de 01/12: na próxima fala, desculpas e o cartão da atendente da cidade; depois,
     // silêncio da IA (as falas ficam guardadas). Antes de qualquer outro caminho: a IA não atende esses números.
     const redirected = await billingRedirectTurn(db, channel, sendConfig, message, storedText, correlationId).catch(() => undefined);
@@ -228,6 +315,42 @@ async function handleWebhook(request: Request) {
       continue;
     }
     const agentConfig = aiAgentConfig();
+    // Perguntas de andamento não passam pela abertura de novo protocolo nem pelo agendamento.
+    const caseIntent = message.kind === "text" ? queuedTicketFollowupKind(message.text) : undefined;
+    if (agentConfig && caseIntent && message.canonicalSender && sendConfig &&
+        message.phoneNumberId === sendConfig.phoneNumberId && /^wamid\.[A-Za-z0-9_=+\/-]{1,240}$/.test(message.messageId) &&
+        !isAutomatedReply(message.text)) {
+      const now = Date.now();
+      const at = Date.parse(message.sentAt ?? "");
+      const current = await tickets.findOpen(CHANNEL_NAME, message.phone).then(ticket => ({ ticket })).catch(() => undefined);
+      const ticket = current?.ticket;
+      const established = ticket?.stage === "handoff" || !!ticket?.intake || ticket?.queue === "tecnico";
+      const anchored = caseIntent === "related" && queuedTicketAnchor(
+        await channel.getHistory(CHANNEL_NAME, message.phone).catch(() => []), now, message.replyToMessageId);
+      const statusOnly = caseIntent === "explicit" || anchored ||
+        (established && caseIntent === "status") || (ticket?.stage === "handoff" && caseIntent === "greeting");
+      if (statusOnly) {
+        const inbound = { externalConversationId: message.phone, text: message.text, idempotencyKey: message.messageId, correlationId };
+        if (!current || at > now || !windowOpen(message.sentAt, now) ||
+            (ticket && !(at >= Math.floor(Date.parse(ticket.openedAt) / 1_000) * 1_000))) {
+          results.push(await processChannelMessage(channel, inbound, undefined, { autoReply: false, queuedStatusOnly: { open: false, protocol: null } }));
+          continue;
+        }
+        const states = new DbConversationStateRepository(db);
+        const auto = await metaAutoReplyOptions({
+          enabled: true, states, messages: channel, claims: new DbReplyRepository(db),
+          delivery: new DbConversationDelivery(db, async (tx, currentChannel, id) => {
+            if (currentChannel !== CHANNEL_NAME || id !== message.phone) return false;
+            const recheck = await new DbTicketRepository(tx).findOpen(currentChannel, id);
+            return recheck?.id === ticket?.id && recheck?.protocol === ticket?.protocol && recheck?.stage === ticket?.stage && recheck?.queue === ticket?.queue;
+          }),
+          config: sendConfig, channel: CHANNEL_NAME, customerMessageAt: message.sentAt, conversational: true,
+        }, message.phone);
+        results.push(await processChannelMessage(channel, inbound, new DbSupportMetricsRepository(db), { ...auto, now,
+          queuedStatusOnly: { open: !!ticket, protocol: ticket?.protocol ?? null, withTeam: ticket?.stage === "handoff", queue: ticket?.queue } }));
+        continue;
+      }
+    }
     const signedScope = {
       phone: message.phone, canonicalSender: message.canonicalSender, messageId: message.messageId,
       actualPhoneNumberId: message.phoneNumberId, expectedPhoneNumberId: sendConfig?.phoneNumberId,
@@ -321,6 +444,12 @@ async function handleWebhook(request: Request) {
     const trustScope = trustScopeStage({kind:message.kind,transcribed:!!storedText,senderVerified:message.canonicalSender===true,
       receiver:message.phoneNumberId,expectedReceiver:sendConfig?.phoneNumberId,id:message.messageId,sentAt:message.sentAt},Date.now());
     const officialTrustMessage = trustScope === "eligible";
+    const directHumanEnabled = officialTrustMessage &&
+      process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED === "true" && process.env.FEATURE_BILLING_REMINDERS === "false" &&
+      Date.parse(message.sentAt ?? "") >= DIRECT_HUMAN_TEST_FROM &&
+      process.env.META_VISIT_ADDRESS_TEST_SENDER === message.phone &&
+      createHash("sha256").update(message.phone).digest("hex") === ownerSupportPilotWindow.senderHash &&
+      Date.now() < DIRECT_HUMAN_TEST_UNTIL;
     // Não converte a localização em texto nem a habilita para ações financeiras.
     const signedLocation = message.kind === "location" && !!agentConfig && !publicLane &&
       process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true" && trustScopeStage({
@@ -340,6 +469,20 @@ async function handleWebhook(request: Request) {
       } catch { return false; }
     };
     const visitPilotEligible = !!visitPilotCustomer && await matchesVisitPilot();
+    // Fluxo de escrita somente na faixa legada já ativa; respeita a pausa técnica e a faixa protegida.
+    // A opção não aceita cadastro fixo: toda unidade elegível precisa provar titular e endereço.
+    const exactAddressEnabled = () => process.env.FEATURE_IXC_EXACT_VISIT_ADDRESS === "true" && !!agentConfig &&
+      !!provider && !!sendConfig && !publicLane && process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true" && officialTrustMessage;
+    const exactAddressRollout = exactAddressEnabled();
+    const visitScopeStillValid = async (customerId: string) => {
+      if (!provider) return false;
+      if (!exactAddressEnabled()) return visitPilotEligible && customerId === visitPilotCustomer && matchesVisitPilot();
+      const match = await provider.matchCustomerByPhone(message.phone, correlationId);
+      if (match.kind !== "one" || match.customer.id !== customerId) return false;
+      const roster = await provider.listActiveContracts(customerId, correlationId);
+      return roster.complete && roster.ids.length >= 2 && roster.ids.length <= MAX_VISIT_PILOT_CONTRACTS;
+    };
+
     const waitingAddress = signedLocation && visitPilotEligible ? await tickets.findOpen(CHANNEL_NAME, message.phone).catch(() => undefined) : undefined;
     const technicalLocation = !!(waitingAddress?.intent === "technical_no_connection" && waitingAddress.ixcCustomerId === visitPilotCustomer && waitingAddress.diagnosis?.visitAddressPromptAt &&
       !waitingAddress.diagnosis.visitTroubleshooting && waitingAddress.stage !== "handoff");
@@ -359,21 +502,22 @@ async function handleWebhook(request: Request) {
       // O diagnóstico do IXC vai para a IA (Vinícius, 01/12: "analise por completo tudo sobre o cliente no IXC"). Desde
       // 20/11 ele ficava só no painel do atendente (`internalDiagnosisOnly`): a IA consultava e não podia usar o que viu.
       internalDiagnosisOnly: false,
+      strictOpticalTriage: exactAddressRollout || visitPilotEligible,
       // Não habilita outra faixa nem altera as travas de entrega existentes.
       verifiedNoConnectionFlow: !!agentConfig && !publicLane && officialTechnicalMessage &&
         process.env.FEATURE_META_TECHNICAL_REPLY_PAUSED !== "true",
-      visitAddress: provider && visitPilotEligible ? async (customerId, address, pin) =>
-        customerId === visitPilotCustomer && visitPilotScope() === visitPilotCustomer
+      visitAddress: provider && (exactAddressRollout || visitPilotEligible) ? async (customerId, address, pin) =>
+        await visitScopeStillValid(customerId).catch(() => false)
           ? ixcVisitAddress(provider, correlationId)(customerId, address, pin) : undefined : undefined,
       visitPin: technicalLocation ? message.visitPin : undefined,
       // Pedido técnico pronto vira OS no IXC — com auditoria de cada tentativa, inclusive a bloqueada.
       serviceOrder: agentConfig && provider ? async (input) => {
         const result = await openAiServiceOrder({
-          enabled: aiServiceOrderEnabled(), requireVisitAddress: visitPilotEligible, provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
+          enabled: aiServiceOrderEnabled(), requireVisitAddress: true, requireCurrentOpticalEvidence: !!input.visitAddressProof || exactAddressRollout, provider, ledger: new DbIxcWriteOperationsRepository(db), correlationId,
           // Cidade → técnicos (tabela da operação, no banco): sem linha para a cidade, a OS nasce sem técnico.
           routes: new DbTechnicianRoutesRepository(db),
           open: async (order, corr) => {
-            if (input.visitAddressProof && (!visitPilotEligible || input.customerId !== visitPilotCustomer || !await matchesVisitPilot()))
+            if (input.visitAddressProof && !await visitScopeStillValid(input.customerId).catch(() => false))
               throw new Error("VISIT_ADDRESS_PILOT_SCOPE_CHANGED");
             if (input.verifiedNoConnection) {
               const [owner, ticket] = await Promise.all([
@@ -495,7 +639,7 @@ async function handleWebhook(request: Request) {
           templates,
           afterDispatch, automatedSender,
           afterDispatchAnswered: dispatch?.answered,
-          triage: triage?.hooks,
+          triage: triage?.hooks, directHumanEnabled,
           trustActionUnavailable: trustScope !== "eligible" ? trustScope : !provider ? "ixc_provider_missing"
             : !triage ? "triage_missing" : triage.handedOff ? "ticket_handoff" : undefined,
           holdActionInbound: (held) => reserveTechnicalInbound(db, CHANNEL_NAME, {
@@ -510,7 +654,7 @@ async function handleWebhook(request: Request) {
         (input) => captureLeadFromContact(new DbCrmRepository(db), input, triage?.knownCustomer ?? lookupCustomer),
       ));
     } else if (message.kind === "location" && message.visitPin) {
-      // Localização fora do piloto de endereço do Breno (que vai pelo caminho de cima): fica no atendimento e vai para a
+      // Localização fora do piloto interno de endereço (que vai pelo caminho de cima): fica no atendimento e vai para a
       // OS da visita — só na OS, o cadastro do cliente no IXC não muda (Vinícius, 01/12). Se a IA tinha pedido, a próxima
       // pergunta é o período da visita.
       results.push(await customerLocationTurn(db, channel, tickets, sendConfig, message, correlationId, !!agentConfig));
@@ -602,7 +746,7 @@ async function customerLocationTurn(db: unknown, channel: D1ChannelRepository, t
   const recorded = await recordUnsupportedMessage(channel, { externalConversationId: message.phone, idempotencyKey: message.messageId, correlationId, kind: "location", caption: "anotada para a visita (as coordenadas vão só para a OS)" });
   if (!agent || !sendConfig || !(await botMayReplyNow(new DbConversationStateRepository(db), CHANNEL_NAME, message.phone).catch(() => false))) return recorded;
   const lastAgent = (await channel.getHistory(CHANNEL_NAME, message.phone).catch(() => [])).filter((row) => row.role === "agent").at(-1);
-  const reply = lastAgent?.content.includes(LOCATION_ASK_MARK) ? LOCATION_RECEIVED_PERIOD_TEXT
+  const reply = lastAgent?.content.includes(LOCATION_ASK_MARK) ? withLocalVisitPeriod(LOCATION_RECEIVED_PERIOD_TEXT, new Date())
     : ticket ? "Recebi sua localização, obrigado! 📍 Fica anotada no seu atendimento." : "Recebi sua localização! 😊 Me conta, como posso te ajudar?";
   const sent = await sendTextMessage(sendConfig, { to: message.phone, text: reply });
   if (sent.ok) await channel.saveMessages(CHANNEL_NAME, message.phone, [{ role: "agent", content: reply, correlationId, externalMessageId: sent.messageId, sentBy: "ia-agente" }]);

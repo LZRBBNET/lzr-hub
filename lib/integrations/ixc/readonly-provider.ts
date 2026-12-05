@@ -43,16 +43,7 @@ export function customerQuery(term:string){
   return{qtype:"cliente.razao",query:value,oper:"L"};
 }
 
-/**
- * Formata um número do WhatsApp como o IXC o guarda.
- *
- * O canal entrega `5579998307232`; o IXC grava `(79) 99830-7232`. Buscar por
- * dígitos puros devolve **zero em silêncio** — foi o que fez isso parecer
- * impossível por muito tempo (`scripts/ixc-probe-phone-lookup.mjs`).
- *
- * O 55 do país é descartado quando presente. Sem 10 ou 11 dígitos úteis não há
- * formato conhecido, e devolver `undefined` é melhor que tentar um palpite.
- */
+/** Formata um telefone recebido no padrão de busca do IXC. */
 export function ixcPhoneFormat(raw:string):string|undefined{
   let digits=raw.replace(/\D/g,"");
   if(digits.length>11&&digits.startsWith("55"))digits=digits.slice(2);
@@ -61,32 +52,8 @@ export function ixcPhoneFormat(raw:string):string|undefined{
   return undefined;
 }
 
-/**
- * Os formatos em que o mesmo celular pode estar gravado, por causa do **nono
- * dígito**.
- *
- * Medido no canal real: o WhatsApp entregou `557999151289` — DDD mais **oito**
- * dígitos — para um celular. O próprio log da Evolution mostra os dois convivendo:
- * `Register exists for [5579999151289, 557999151289]?`. Se o cliente escrever
- * pelo formato curto e o IXC tiver o longo, a busca não acha e um cliente antigo
- * vira lead — o erro que a regra de "exatamente um ou nada" existe para evitar,
- * entrando por outra porta.
- *
- * Fixo não ganha nono dígito: só celular, que começa com 6 a 9 depois do DDD.
- */
-/**
- * Onde procurar o telefone, em ordem de aposta.
- *
- * Medido em 800 cadastros reais: `telefone_celular` está preenchido em **100%**
- * deles e `whatsapp` em 99%; `fone` e `telefone_comercial` aparecem em ~3%. Por
- * isso os dois primeiros formam a primeira tentativa, e os raros só são
- * consultados quando ela não achou nada — cada campo a mais é uma consulta ao
- * ERP por mensagem recebida.
- *
- * ⚠️ Todos os 800 estavam **mascarados**, sem exceção. Procurar por dígitos
- * puros seria consulta jogada fora, e é por isso que só o formato com máscara é
- * usado aqui — diferente do documento, onde os dois aparecem.
- */
+/** Considera formatos com e sem o nono dígito em números móveis. */
+/** Consulta primeiro os campos de celular e WhatsApp; os demais só quando necessário. */
 const PHONE_FIELD_TIERS = [["telefone_celular","whatsapp"],["fone","telefone_comercial"]] as const;
 
 export function phoneCandidates(raw:string):string[]{
@@ -349,21 +316,7 @@ export class IxcReadonlyProvider {
       .map((raw)=>{const installments=Number(String(raw.n_parcelas??"").trim());return{id:String(raw.id??"").trim(),name:String(raw.nome??"").trim(),installments:Number.isFinite(installments)&&installments>0?installments:undefined}})
       .filter((item)=>item.id&&item.name);
   }
-  /**
-   * Contratos ativados no período: é o que a BBNET vendeu.
-   *
-   * **Não filtra por situação do contrato, de propósito.** Antes filtrava
-   * `status = A`, e isso escondia toda venda que já tinha cancelado depois —
-   * medido em homologação na competência 06/2026: 248 contratos ativados no mês,
-   * dos quais 14 já cancelaram. O filtro antigo respondia 234, subestimando a
-   * venda em 5,6%. Venda cancelada continua sendo venda: quem vendeu bate a meta
-   * do mês mesmo que o cliente saia depois, e o cancelamento é medido à parte,
-   * no churn.
-   *
-   * Varre de verdade (algumas centenas por mês cabem numa página de 500) porque
-   * ticket médio e mix de planos só saem lendo o plano linha a linha — o IXC
-   * devolve contagem, nunca soma.
-   */
+  /** Lista contratos ativados no período independentemente da situação atual. */
   async listActivations(sinceIso:string,correlationId:string,maxPages=4,pageSize=500,untilIso?:string){
     const filters:GridFilter[]=[{TB:"cliente_contrato.data_ativacao",OP:">=",P:sinceIso.slice(0,10)}];
     if(untilIso)filters.push({TB:"cliente_contrato.data_ativacao",OP:"<=",P:untilIso.slice(0,10)});
@@ -457,19 +410,7 @@ export class IxcReadonlyProvider {
    * de quem está atendendo.
    */
   rateLimitRemaining(){return this.limiter.remaining();}
-  /**
-   * Quem criou um registro, pelo log de alterações do IXC (`ixc_logs`).
-   *
-   * O contrato não tem campo de "criado por": `id_vendedor` é o vendedor
-   * creditado, e medido nos 200 contratos mais recentes ele **não** é quem
-   * digitou — 16% estão com o "Vendedor padrão", e há contrato de um vendedor
-   * inserido por outra atendente. O log guarda a operação `inseriu` com o
-   * `operador`, que já vem como o nome do usuário. Uma consulta, ~150 ms
-   * (`scripts/ixc-probe-contract-creator.mjs`).
-   *
-   * Só lê `tipo`, `operador` e `data`: `campos` e `executou` trazem os valores
-   * alterados, que podem ser dado de cliente, e nada aqui precisa deles.
-   */
+  /** Localiza quem registrou o contrato no log de operações, sem ler os campos alterados. */
   async getRecordCreator(table:string,recordId:string,authorizedCustomerId:string,correlationId:string):Promise<{operator:string;at:string|null}|undefined>{
     const {records}=await this.readPage("getRecordHistory",endpoints.getRecordHistory,"ixc_logs.id_tabela",recordId,correlationId,1,authorizedCustomerId,{oper:"=",sortname:"ixc_logs.id",sortorder:"asc",gridParam:[{TB:"ixc_logs.tabela",OP:"=",P:table},{TB:"ixc_logs.tipo",OP:"=",P:"inseriu"}]});
     const log=records[0];
@@ -484,13 +425,7 @@ export class IxcReadonlyProvider {
    * paralelo, contra as ~15 do `getSnapshot` — que traz pagamentos e plano que o
    * diagnóstico não usa, e o limite por minuto do IXC é de todo o processo.
    */
-  /**
-   * Tudo do serviço do cliente para o "sem internet" (Vinícius, 01/12: "analise por completo tudo sobre o cliente no
-   * IXC"). Antes lia 5 contratos e 5 logins: cadastro com mais pontos pegava o errado. Agora lê todos (até 50), e o
-   * sinal da fibra de cada login de contrato ativo (até 3). `online` do IXC tem TRÊS valores — S, N e **SS**, que é
-   * login sem sessão nenhuma registrada (sem data de conexão, sem IP; medido em 01/12: 2.591 logins). SS conta como
-   * desconectado e nunca conectado — antes virava "o IXC não informou", e a IA ficava sem diagnóstico.
-   */
+  /** Consulta contratos, logins e sinal. SS indica login sem sessão registrada. */
   async getServiceDiagnosis(customerId:string,correlationId:string,confirmedLoginId?:string):Promise<IxcServiceDiagnosisData>{
     this.guard.assertCustomer(customerId);
     const [logins,contracts,orders,customer]=await Promise.all([
@@ -507,7 +442,13 @@ export class IxcReadonlyProvider {
     // Sinal óptico da ONU: é o que separa "problema na casa" de "problema na rede". Dos logins dos contratos ativos
     // (os que podem estar sem internet), até 3; sem contrato ativo, o login mais novo. Falha aqui não derruba o diagnóstico.
     const ownActive=logins.filter((raw)=>own(raw)&&activeContracts.has(String(raw.id_contrato??"")));
-    const candidates=confirmedLoginId ? ownActive.filter((raw)=>String(raw.id??"")===confirmedLoginId).slice(0,1) : ownActive.slice(0,3);
+    // Com vários endereços a ordem por ID pode esconder a conexão que acabou de cair.
+    // Prioriza sessões realmente desconectadas em contrato ativo/em dia; mantém o mesmo teto de três consultas.
+    const eligibleOpticalContracts=new Set(contracts.filter(raw=>own(raw)&&raw.status==="A"&&raw.status_internet==="A").map(raw=>String(raw.id??"")));
+    const disconnected=(raw:Record<string,unknown>)=>raw.ativo!=="N"&&raw.online==="N"&&
+      !!text(raw,"ultima_conexao_inicial")&&!!text(raw,"ultima_conexao_final")&&eligibleOpticalContracts.has(String(raw.id_contrato??""));
+    const prioritized=activeContracts.size>1 ? [...ownActive.filter(disconnected),...ownActive.filter(raw=>!disconnected(raw))] : ownActive;
+    const candidates=confirmedLoginId ? ownActive.filter((raw)=>String(raw.id??"")===confirmedLoginId).slice(0,1) : prioritized.slice(0,3);
     const fiberLogins=(candidates.length||confirmedLoginId?candidates:logins.slice(0,1)).map((raw)=>String(raw.id??"")).filter(Boolean);
     const fiber=(await Promise.all(fiberLogins.map((loginId)=>this.read("getFiberSignal",endpoints.getFiberSignal,"radpop_radio_cliente_fibra.id_login",loginId,correlationId,2,customerId)
       .then((rows)=>rows.map((raw)=>({...raw,id_login:raw.id_login??loginId}))).catch(()=>[])))).flat();
@@ -830,7 +771,10 @@ export class IxcReadonlyProvider {
     if(!page.coverage.complete||page.coverage.total!==1||page.records.length!==1||String(row.id)!==orderId||String(row.id_cliente)!==customerId||String(row.id_contrato_kit)!==contractId||typeof row.status!=="string"||!row.status.trim())
       throw new IxcReadonlyError("IXC_OS_UNCONFIRMED");
     const coord=(value:unknown)=>{const raw=String(value??"").trim(); const number=raw?Number(raw.replace(",",".")):NaN; return Number.isFinite(number)?number:undefined;};
-    return {id:orderId,customerId,contractId,status:row.status,latitude:coord(row.latitude),longitude:coord(row.longitude)};
+    const optional=(value:unknown)=>String(value??"").trim()||undefined;
+    const loginId=optional(row.id_login), addressText=optional(row.endereco), bestTime=optional(row.melhor_horario_agenda);
+    return {id:orderId,customerId,contractId,status:row.status,latitude:coord(row.latitude),longitude:coord(row.longitude),
+      ...(loginId?{loginId}:{}), ...(addressText?{addressText}:{}), ...(bestTime?{bestTime}:{})};
   }
   invalidate(customerId:string){this.guard.assertCustomer(customerId);this.cache.delete(customerId);}
   private async resolveCityName(cityCode:string,correlationId:string,customerId:string):Promise<string|undefined>{

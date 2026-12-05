@@ -49,7 +49,7 @@ export function analyzeIntent(message: string): {
   if (/desbloq|bloquead/.test(text)) return { intent: "financial_unlock", confidence: 0.95, goal: "Avaliar desbloqueio com segurança" };
   if (/wifi|wi-fi|quarto|comodo|cômodo|alcanca|alcança|sinal.*casa/.test(text)) return { intent: "technical_wifi", confidence: 0.94, goal: "Diagnosticar cobertura Wi-Fi" };
   if (/lent|\btrava(?:ndo)?\b|partidas? online.*cai|demora|velocidade|ping|via cabo/.test(text)) return { intent: "technical_slow", confidence: 0.96, goal: "Identificar causa da lentidão" };
-  if (/sem internet|sem conex|caiu|onu offline|pppoe offline|potencia|potência|offline|conexao.*nao voltou|conexão.*não voltou/.test(text)) return { intent: "technical_no_connection", confidence: 0.97, goal: "Restaurar conexão" };
+  if (/sem (?:internet|intenet)\b|sem conex|caiu|onu offline|pppoe offline|potencia|potência|offline|conexao.*nao voltou|conexão.*não voltou/.test(text)) return { intent: "technical_no_connection", confidence: 0.97, goal: "Restaurar conexão" };
   if (restartReport(message) !== undefined || /reinici|reboot|desliga.*equipamento/.test(text)) return { intent: "technical_restart", confidence: 0.9, goal: "Continuar verificação do equipamento" };
   if (/nao funciona|não funciona/.test(text)) return { intent: "technical_no_connection", confidence: 0.68, goal: "Restaurar conexão" };
   if (/receita|futebol|previsao do tempo|previsão do tempo|politica|política/.test(text)) return { intent: "out_of_scope", confidence: 0.96, goal: "Orientar limite de escopo" };

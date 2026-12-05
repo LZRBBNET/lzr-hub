@@ -58,3 +58,31 @@ test("referência é opcional e nunca resolve número ou rua ambíguos", () => {
   assert.equal(confirmVisitAddress([a,b], "120, perto do mercado"), undefined);
   assert.equal(confirmVisitAddress([a,candidate("3","12")], "Rua São João, 12, perto do mercado"), undefined);
 });
+
+test("referência sem vírgula só é aceita depois de rua e número exatos", () => {
+  const a = candidate("1", "12");
+  const b = candidate("2", "120");
+  for (const answer of ["Rua São João, 12 perto da igreja", "É na Rua São João 12 ao lado do mercado"]) {
+    const proof = confirmVisitAddress([a, b], answer);
+    assert.equal(proof?.contractId, "1");
+    assert.equal(proof?.loginId, "10");
+    assert.match(proof?.reference ?? "", /^(?:perto|ao lado) /);
+  }
+  assert.equal(confirmVisitAddress([a, b], "Rua São João, 120 perto da igreja")?.contractId, "2");
+  for (const answer of ["Rua São João perto da igreja", "Rua São João 123 perto da igreja", "12 perto do mercado", "Rua São João 12A perto do mercado"]) {
+    assert.equal(confirmVisitAddress([a, b], answer), undefined);
+  }
+});
+
+test("referência não desempata endereços S/N ou rua com nome parecido", () => {
+  const a = candidate("1", "S/N");
+  const b = candidate("2", "S/N");
+  const numbered = candidate("3", "12");
+  assert.equal(confirmVisitAddress([a, b], "Rua São João, S/N perto da igreja"), undefined);
+  assert.equal(confirmVisitAddress([a, b], "Rua São João, S/N, perto da igreja"), undefined);
+  assert.equal(confirmVisitAddress([a, numbered], "Rua São João, S/N perto da igreja")?.contractId, "1");
+
+  const similarStreet = { ...candidate("4", "21"), street: "Rua São João 12 Perto da Igreja" };
+  assert.equal(confirmVisitAddress([numbered, similarStreet], "Rua São João 12 Perto da Igreja 21"), undefined);
+  assert.equal(confirmVisitAddress([a, similarStreet], "Rua São João 12 Perto da Igreja 21")?.contractId, "4");
+});

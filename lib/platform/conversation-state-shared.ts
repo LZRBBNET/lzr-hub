@@ -142,6 +142,12 @@ export function needsReply(item: { awaitingSince?: string; lastCustomerAt?: stri
   return !!item.awaitingSince && (item.state?.status ?? "open") === "open" && windowOpen(item.lastCustomerAt ?? item.awaitingSince, now);
 }
 
+/** Ainda há cliente aguardando, mas este canal não aceita texto livre agora. */
+export function waitingWithWindowClosed(item: { awaitingSince?: string; lastCustomerAt?: string; state?: EffectiveState }, now: number) {
+  const last = item.lastCustomerAt ?? item.awaitingSince;
+  return !!item.awaitingSince && (item.state?.status ?? "open") === "open" && Number.isFinite(Date.parse(last ?? "")) && !windowOpen(last, now);
+}
+
 /** Espera até 5 min é normal; até 30 min pede atenção; acima disso está atrasada. */
 export const WAIT_WARN_MS = 5 * 60 * 1000;
 export const WAIT_LATE_MS = 30 * 60 * 1000;

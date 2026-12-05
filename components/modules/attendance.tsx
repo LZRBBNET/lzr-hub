@@ -3,7 +3,7 @@
 import { DeliveryReconciliation } from "./delivery-reconciliation";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { containsHomologationText } from "@/lib/platform/reply-templates-shared";
-import { needsReply, waitTone, windowOpen, type EffectiveState, type StateAction } from "@/lib/platform/conversation-state-shared";
+import { needsReply, waitingWithWindowClosed, windowOpen, waitTone, type EffectiveState, type StateAction } from "@/lib/platform/conversation-state-shared";
 import { Icon } from "@/components/ui/icons";
 import { Avatar, Badge, Empty, InfoTip, Loading, Modal, Notice, relativeTime, useToast } from "@/components/ui/kit";
 import { channelLabel, conversationLabel, handoffLabel, intentLabel } from "@/components/modules/labels";
@@ -14,7 +14,7 @@ import { INVOICE_INTENTS, INVOICE_STEP_LABELS } from "@/lib/platform/invoice-sel
 type ConversationSummary = {
   channel:string; externalConversationId:string; lastMessage:string; lastRole:"customer"|"agent"|"suggestion"; lastAt:string; messages:number;
   finalStatus?:string; intent?:string; handoff?:boolean; displayName?:string; awaitingSince?:string; lastSentBy?:string; lastSentByName?:string;
-  lastCustomerAt?:string; lastCustomerMessage?:string; state?:EffectiveState;
+  lastCustomerAt?:string; lastCustomerMessage?:string; state?:EffectiveState; needsFollowup?:boolean;
   /** Atendimento aberto: protocolo e setor da triagem. */
   ticket?:{ protocol:string|null; queue:string|null; stage:string };
 };
@@ -123,6 +123,10 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
   const [audit,setAudit] = useState<ConversationAudit|null>(null);
   const [ticket,setTicket] = useState<TicketSummary|null>(null);
   const [sector,setSector] = useState("todos");
+  const [queuePage,setQueuePage] = useState<{scope:string; items:ConversationSummary[]; nextCursor:string|null} | null>(null);
+  const [queueCursors,setQueueCursors] = useState<{scope:string; entries:string[]}>({scope:"",entries:[]});
+  const [queueFailure,setQueueFailure] = useState<string|null>(null);
+  const [queueCount,setQueueCount] = useState<number|null>(null);
   const [replyWindow,setReplyWindow] = useState<ReplyWindow|null>(null);
   const [ixc,setIxc] = useState<IxcMatch|null>(null);
   const [quickReplies,setQuickReplies] = useState<QuickReply[]>([]);
@@ -379,22 +383,51 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  const waiting = items.filter((item) => needsReply(item, now));
-  const awaitingCount = waiting.length;
-  useEffect(() => { onAwaiting?.(awaitingCount); }, [awaitingCount, onAwaiting]);
+  const queueQuery = query.trim();
+  const queueScope = JSON.stringify([sector, queueQuery]);
+  const cursorStack = queueCursors.scope===queueScope ? queueCursors.entries : [];
+  const queueCursor = cursorStack.at(-1);
+  const queuePageKey = JSON.stringify([queueScope, queueCursor ?? null]);
+  const showingQueue = queue==="fila";
+  useEffect(() => {
+    const controller = new AbortController();
+    let busy = false;
+    async function refreshQueue() {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      try {
+        const params = new URLSearchParams({view:"fila"});
+        if (showingQueue) {
+          params.set("sector",sector);
+          if (queueQuery) params.set("q",queueQuery);
+          if (queueCursor) params.set("cursor",queueCursor);
+        } else params.set("totals","1");
+        const response = await fetch(`/api/conversations?${params}`,{signal:controller.signal});
+        if (!response.ok) throw new Error("fila indisponível");
+        const payload = await response.json() as {available?:boolean; pendingCount?:number; items?:ConversationSummary[]; nextCursor?:string|null};
+        if (controller.signal.aborted) return;
+        if (!payload.available || typeof payload.pendingCount!=="number" || !Array.isArray(payload.items)) throw new Error("fila indisponível");
+        setQueueCount(payload.pendingCount);
+        if (showingQueue) {
+          setQueuePage({scope:queuePageKey,items:payload.items,nextCursor:payload.nextCursor ?? null});
+          setQueueFailure(null);
+        }
+      } catch { if (!controller.signal.aborted && showingQueue) setQueueFailure(queuePageKey); }
+      finally { busy = false; }
+    }
+    const first = window.setTimeout(() => void refreshQueue(), showingQueue && queueQuery ? 350 : 0);
+    const poll = window.setInterval(() => { if (document.visibilityState==="visible") void refreshQueue(); },15_000);
+    return () => { controller.abort(); window.clearTimeout(first); window.clearInterval(poll); };
+  },[showingQueue, sector, queueQuery, queueCursor, queuePageKey]);
+  useEffect(() => { if (queueCount!==null) onAwaiting?.(queueCount); }, [queueCount, onAwaiting]);
 
   const isOpenState = (item:ConversationSummary) => (item.state?.status ?? "open")==="open";
   const mine = items.filter((item) => isOpenState(item) && !!viewer && item.state?.assigneeId===viewer.id);
   const resolved = items.filter((item) => !isOpenState(item));
-  const queued = queue==="fila"
-    // Na fila, quem espera há mais tempo vem primeiro.
-    ? [...waiting].sort((a,b) => (a.awaitingSince ?? "").localeCompare(b.awaitingSince ?? ""))
-    : queue==="minhas" ? mine
-    : queue==="resolvidas" ? resolved
-    : items.filter(isOpenState);
-  // O setor vem da triagem do atendimento aberto; conversa sem atendimento só aparece em "Todos".
-  const hasSectors = items.some((item) => !!item.ticket?.queue);
-  const visible = sector==="todos" ? queued : queued.filter((item) => item.ticket?.queue===sector);
+  const currentQueuePage = queuePage?.scope===queuePageKey ? queuePage : null;
+  const queued = queue==="minhas" ? mine : queue==="resolvidas" ? resolved : items.filter(isOpenState);
+  const hasSectors = showingQueue || items.some((item) => !!item.ticket?.queue);
+  const visible = showingQueue ? currentQueuePage?.items ?? [] : sector==="todos" ? queued : queued.filter((item) => item.ticket?.queue===sector);
   useEffect(() => { visibleRef.current = visible; });
 
   if (state==="loading") return <div className="inbox-state"><Loading rows={6} label="Carregando conversas" /></div>;
@@ -416,7 +449,7 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
   const slashMatches = slashQuery===undefined || slashClosed ? [] : quickReplies.filter((reply) => normalize(reply.label).includes(normalize(slashQuery))).slice(0, 8);
   const slashActive = Math.min(slashIndex, Math.max(slashMatches.length - 1, 0));
   const queues: Array<[Queue,string,number|null]> = [
-    ["fila","Fila",awaitingCount], ...(viewer ? [["minhas","Minhas",mine.length] as [Queue,string,number]] : []), ["abertas","Abertas",null], ["resolvidas","Resolvidas",null],
+    ["fila","Fila",queueCount], ...(viewer ? [["minhas","Minhas",mine.length] as [Queue,string,number]] : []), ["abertas","Abertas",null], ["resolvidas","Resolvidas",null],
   ];
 
   return <div className={`inbox pane-${pane} ${details ? "with-details" : ""}`}>
@@ -442,11 +475,13 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
         </div>
       </div>
       <div className="inbox-items">
-        {visible.length===0 && <p className="inbox-empty">{query.trim() ? `Nenhuma conversa para “${query.trim()}”.` : queue==="fila" ? "Ninguém esperando resposta agora." : queue==="minhas" ? "Nenhuma conversa com você. Assuma uma pela fila." : queue==="resolvidas" ? "Nenhuma conversa resolvida entre as recentes." : "Nenhuma conversa aberta."}</p>}
+        {showingQueue && queueFailure===queuePageKey && <p className="inbox-empty" role="status">Não foi possível atualizar a fila. Tentando de novo.</p>}
+        {showingQueue && !currentQueuePage && queueFailure!==queuePageKey && <p className="inbox-empty" role="status">Carregando fila…</p>}
+        {visible.length===0 && (!showingQueue || (currentQueuePage && queueFailure!==queuePageKey)) && <p className="inbox-empty">{query.trim() ? `Nenhuma conversa para “${query.trim()}”.` : queue==="fila" ? "Ninguém esperando resposta agora." : queue==="minhas" ? "Nenhuma conversa com você. Assuma uma pela fila." : queue==="resolvidas" ? "Nenhuma conversa resolvida entre as recentes." : "Nenhuma conversa aberta."}</p>}
         {visible.map((item)=>{
           const active = selected && conversationKey(selected)===conversationKey(item);
           const hot = needsReply(item, now);
-          const closed = !!item.awaitingSince && isOpenState(item) && !windowOpen(item.lastCustomerAt ?? item.awaitingSince, now);
+          const closed = waitingWithWindowClosed(item, now) || (!!item.needsFollowup && !windowOpen(item.lastCustomerAt, now));
           const owner = item.state?.assigneeId ? (viewer && item.state.assigneeId===viewer.id ? "Você" : firstName(item.state.assigneeName)) : null;
           return <button type="button" className={`inbox-item ${active?"active":""} ${hot?"waiting":""}`} key={conversationKey(item)} onClick={()=>{ open(item); setPane("chat"); }}>
             <Avatar name={conversationTitle(item)} label={avatarLabel(item)} />
@@ -455,7 +490,8 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
               <span className="inbox-item-preview">{preview(item, viewer)}</span>
               <span className="item-chips">
                 {hot && item.awaitingSince && <span className={`wait-badge tone-${waitTone(item.awaitingSince, now)}`} title="Tempo desde a primeira mensagem do cliente ainda sem resposta"><Icon name="clock" size={12} />{relativeTime(item.awaitingSince, now)}</span>}
-                {closed && <span className="soft-chip" title="Passou de 24 h desde a última mensagem do cliente: a Meta não aceita mais texto livre">janela fechada</span>}
+                {item.needsFollowup && !hot && !closed && <span className="soft-chip">pendente de acompanhamento</span>}
+                {closed && <span className="soft-chip" title="Passou de 24 h desde a última mensagem do cliente: a Meta não aceita mais texto livre">pendente · janela fechada</span>}
                 {!isOpenState(item) && <span className="soft-chip ok"><Icon name="check" size={11} />resolvida</span>}
                 {isOpenState(item) && item.ticket?.queue && <span className="soft-chip" title="Setor definido pela triagem">{queueLabel(item.ticket.queue)}</span>}
                 {isOpenState(item) && (owner ? <span className="owner-chip"><span className="owner-dot" />{owner}</span> : <span className="soft-chip"><Icon name="bot" size={11} />IA</span>)}
@@ -465,6 +501,12 @@ export function AttendanceModule({ initialConversation, onAwaiting }: { initialC
           </button>;
         })}
       </div>
+      {showingQueue && (cursorStack.length>0 || currentQueuePage?.nextCursor) && <nav aria-label="Páginas da fila" className="queue-tabs">
+        <button type="button" disabled={cursorStack.length===0} onClick={() => setQueueCursors({scope:queueScope,entries:cursorStack.slice(0,-1)})}>Anterior</button>
+        <button type="button" disabled={!currentQueuePage?.nextCursor} onClick={() => {
+          if (currentQueuePage?.nextCursor) setQueueCursors({scope:queueScope,entries:[...cursorStack,currentQueuePage.nextCursor]});
+        }}>Próxima</button>
+      </nav>}
       <div className={`inbox-sync ${syncFailed?"stale":""}`}><i />{syncFailed ? "Falha ao atualizar — tentando de novo" : syncedAt ? `Ao vivo · ${new Date(syncedAt).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit",second:"2-digit"})}` : ""}<span className="kbd-hint" title="Alt+↑ e Alt+↓ trocam de conversa"><kbd>Alt</kbd><kbd>↑↓</kbd></span></div>
     </aside>
 

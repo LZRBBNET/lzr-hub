@@ -13,6 +13,20 @@ import type { VisitAddressProof } from "./visit-address-shared.ts";
  * aparece como "código X".
  */
 
+/** Nunca se infere um vínculo cruzando o melhor sinal com o login mais recente. */
+export function scopeVisitDiagnosis(data: DiagnosisInput, confirmed: Pick<VisitAddressProof, "contractId" | "loginId">): DiagnosisInput {
+  const activeLogins = data.logins.filter(row => row.contractId === confirmed.contractId && row.active !== false);
+  const exact = activeLogins.length === 1 && activeLogins[0].id === confirmed.loginId ? activeLogins : [];
+  return {
+    ...data,
+    contracts: data.contracts.filter(row => row.id === confirmed.contractId),
+    logins: exact,
+    fiber: exact.length ? data.fiber?.filter(row => row.loginId === confirmed.loginId) : [],
+    openServiceOrders: data.openServiceOrders.filter(row => row.status !== "F" && row.status !== "C" &&
+      (!row.contractId || row.contractId === "0" || row.contractId === confirmed.contractId)),
+  };
+}
+
 export interface DiagnosisInput {
   logins: Array<{ id: string; contractId?: string; online: boolean | null; neverConnected?: boolean; active?: boolean; addressSource?: string; hasCoordinates?: boolean; lastConnectedAt?: string; lastDisconnectedAt?: string; disconnectReason?: string; neighborhood?: string }>;
   contracts: Array<{ id: string; status: string; internetStatus: string; trustUnlockActive: boolean; hasCoordinates?: boolean }>;
@@ -59,15 +73,22 @@ export interface ConnectionDiagnosis {
   next: string;
   trustUnlockEligible: boolean;
   openServiceOrderId: string | null;
+  /** Com vínculo conhecido ao contrato afetado; ausente se o endereço ainda não está confirmado. */
+  visitExistingOrder?: { id: string; contractId: string };
+  visitOrderLinkUnknown?: boolean;
   incident: ActiveIncident | null;
   /** Sinal da fibra na ONU; `null` quando o IXC não tem o dado (cliente sem fibra, leitura que falhou). */
   signal?: FiberSignal | null;
   /** Evidência para uma decisão automática no endereço certo; ausente se houver ambiguidade. */
+  visitOpticalEvidence?: { contractId: string; loginId: string; readAt: string; signal: "missing" | "critical" | "reaching" };
   visitEvidence?: { contractId: string; signal: "missing" | "critical" | "reaching" };
   visitTroubleshooting?: boolean;
   visitContractId?: string;
   visitActiveContracts?: number;
+  /** Sinal agregado para acolher o relato, não seleciona endereço nem autoriza O.S. */
+  visitMultiConnectionFinding?: "optical_loss" | "disconnected";
   visitAddressPromptAt?: string;
+  visitAwaitingPeriod?: boolean;
   visitAddressAttempts?: number;
   visitAddressProof?: Omit<VisitAddressProof, "pin">;
   visitPinWasProvided?: boolean;
@@ -117,6 +138,12 @@ const normalize = (value: string) => value.normalize("NFD").replace(/[̀-ͯ]/g, 
 const statusLabel = (code: string) => INTERNET_STATUS[code] ?? `código ${code || "vazio"}`;
 const when = (value?: string) => (value ? value.replace(/^(\d{4})-(\d{2})-(\d{2})\s?(\d{2}:\d{2})?.*$/, (_m, y, mo, d, hm) => `${d}/${mo}/${y}${hm ? ` ${hm}` : ""}`) : "sem data");
 
+function ixcStamp(value?: string): number {
+  const stamp = value?.trim().replace(" ", "T") ?? "";
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(stamp)
+    ? Date.parse(stamp + "-03:00") : Date.parse(stamp);
+}
+
 export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncident[], now = Date.now()): ConnectionDiagnosis {
   const facts: string[] = [];
   // Contrato: os ativos primeiro e, entre eles, o que tem a conexão fora (é o "sem internet"). Sem ativo, o pré-contrato
@@ -145,9 +172,16 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     else if (login.online === false) facts.push(`Login desconectado desde ${when(login.lastDisconnectedAt)}${login.disconnectReason ? ` — motivo informado pelo concentrador: ${login.disconnectReason}` : ""}.`);
     else facts.push("O IXC não informou se o login está conectado.");
   } else facts.push("Nenhum login de conexão encontrado.");
-  const reading = login ? input.fiber?.find((item) => item.loginId === login.id) ?? input.fiber?.[0] : input.fiber?.[0];
-  // Datas do IXC vêm no mesmo formato ("AAAA-MM-DD HH:MM:SS", hora local): comparar o texto basta.
-  const afterDrop = login?.online === false && reading?.readAt && login.lastDisconnectedAt ? reading.readAt >= login.lastDisconnectedAt : undefined;
+  // Nunca atribuir a este endereço uma amostra de outro login. Havendo duas
+  // leituras do mesmo login, use a mais recente com data válida e não futura.
+  const matching = login ? (input.fiber ?? []).filter((item) => item.loginId === login.id) : [];
+  const dated = matching.map((item) => ({ item, stamp: ixcStamp(item.readAt) }))
+    .filter(({ stamp }) => Number.isFinite(stamp) && stamp <= now).sort((a, b) => b.stamp - a.stamp);
+  const reading = dated[0]?.item ?? matching[0];
+  const opticalStamp = ixcStamp(reading?.readAt);
+  const dropStamp = ixcStamp(login?.lastDisconnectedAt);
+  const afterDrop = login?.online === false && Number.isFinite(opticalStamp) && Number.isFinite(dropStamp)
+    ? opticalStamp > dropStamp : undefined;
   const signal: FiberSignal | null = reading ? { rxDbm: reading.rxDbm, level: signalLevel(reading.rxDbm), readAt: reading.readAt ?? null, ...(afterDrop === undefined ? {} : { afterDrop }) } : null;
   if (signal) {
     const at = signal.readAt ? `, lido em ${when(signal.readAt)}` : "";
@@ -191,10 +225,7 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
   const active = input.contracts.filter((item) => item.status === "A");
   const addressed = active.length === 1 && contract?.id === active[0].id && !!login?.id &&
     login.contractId === contract.id && login.active !== false && input.logins.filter((item) => item.contractId === contract.id && item.active !== false).length === 1;
-  const opticalAt = reading?.readAt?.replace(" ", "T") ?? "";
-  // IXC fornece a hora local da BB NET quando não inclui fuso.
-  const opticalStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(opticalAt)
-    ? Date.parse(opticalAt + "-03:00") : Date.parse(opticalAt);
+
   // O IXC lê a fibra a cada ~30 min (medido em 02/12): o limite de 30 min virava cara ou coroa (metade das leituras com
   // 31–32 min). E com o login fora, só vale leitura DEPOIS da queda — a de antes não diz nada do que houve depois.
   const freshOptical = reading?.loginId === login?.id && Number.isFinite(opticalStamp) &&
@@ -205,9 +236,51 @@ export function diagnoseConnection(input: DiagnosisInput, incidents: ActiveIncid
     : undefined;
   const visitEvidence = addressed && contract?.internetStatus === "A" && observed
     ? { contractId: contract.id, signal: observed } as const : undefined;
+  // Sessão PPP ativa não é medição óptica; ausência de amostra não é perda de
+  // fibra. Amostras simultâneas divergentes também não permitem afirmar nada.
+  const ties = dated.filter(({ stamp }) => stamp === opticalStamp);
+  const consistent = ties.every(({ item }) => item.rxDbm === reading?.rxDbm &&
+    !!item.explicitNoSignal === !!reading?.explicitNoSignal);
+  const opticalObserved = freshOptical && consistent && (login?.online === true || afterDrop === true)
+    ? signal?.level === "critical" ? "critical"
+      : signal?.level === "good" || signal?.level === "borderline" ? "reaching"
+        : login?.online === false && !login.neverConnected && reading?.explicitNoSignal ? "missing" : undefined
+    : undefined;
+  const visitOpticalEvidence = addressed && contract?.internetStatus === "A" && opticalObserved && reading?.readAt && login
+    ? { contractId: contract.id, loginId: login.id, readAt: reading.readAt, signal: opticalObserved } as const : undefined;
+  const candidates = input.openServiceOrders.filter((item) => !item.subjectId || TECHNICAL_OS_SUBJECTS.has(item.subjectId));
+  const visitOrder = addressed ? candidates.find((item) => item.contractId === contract?.id) : undefined;
+  const visitOrderLinkUnknown = addressed && candidates.some((item) => !item.contractId || item.contractId === "0");
+  let visitMultiConnectionFinding: ConnectionDiagnosis["visitMultiConnectionFinding"];
+  if (active.length > 1) {
+    // Use only distinct, legitimate contract/login pairs. The scoped result
+    // has one contract and cannot produce another aggregate finding.
+    for (const account of active) {
+      const [linked, another] = loginsOf(account.id);
+      if (account.internetStatus !== "A" || !account.id || !linked?.id || another || linked.online !== false || linked.neverConnected ||
+          input.logins.filter(item => item.id === linked.id).length !== 1 ||
+          input.contracts.filter(item => item.id === account.id).length !== 1) continue;
+      const isolated = diagnoseConnection(scopeVisitDiagnosis(input, { contractId: account.id, loginId: linked.id }), incidents, now);
+      if (isolated.visitOpticalEvidence?.signal === "missing") {
+        visitMultiConnectionFinding = "optical_loss";
+        break;
+      }
+      visitMultiConnectionFinding = "disconnected";
+    }
+  }
   const flag = String(login?.addressSource ?? "").trim().toUpperCase();
   const located = flag === "S" ? input.customerHasCoordinates : flag === "C" ? contract?.hasCoordinates : login?.hasCoordinates;
-  return { at: new Date(now).toISOString(), visitActiveContracts: active.length, verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(located === false ? { needsLocation: true } : {}), ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}) };
+  return { at: new Date(now).toISOString(), visitActiveContracts: active.length, ...(visitMultiConnectionFinding ? {visitMultiConnectionFinding} : {}), verdict, facts, next, trustUnlockEligible, openServiceOrderId: order?.id ?? null, incident, signal, ...(located === false ? { needsLocation: true } : {}), ...(addressed ? { visitContractId: contract.id } : {}), ...(visitEvidence ? { visitEvidence } : {}), ...(visitOpticalEvidence ? { visitOpticalEvidence } : {}), ...(visitOrder?.contractId ? { visitExistingOrder: { id: visitOrder.id, contractId: visitOrder.contractId } } : {}), ...(visitOrderLinkUnknown ? { visitOrderLinkUnknown: true } : {}) };
+}
+
+/** Acolhe o relato sem identificar por palpite a unidade que o cliente usa. */
+export function multiContractOutageQuestion(finding?: ConnectionDiagnosis["visitMultiConnectionFinding"], forSupport = false): string {
+  const observed = finding === "optical_loss"
+    ? "Consultei o IXC e ele confirmou falta de sinal em uma das suas conexões."
+    : finding === "disconnected"
+      ? "Uma das suas conexões aparece desconectada, mas ainda não consegui confirmar o sinal."
+      : "Consultei o IXC e ainda não consegui confirmar o sinal do endereço afetado.";
+  return `Sinto muito que você esteja sem internet. ${observed} Pra ${forSupport ? "o suporte conferir" : "eu confirmar"} o contrato certo, pode me dizer a rua e o número do local que está sem internet? Se tiver um ponto de referência, também ajuda. 💚`;
 }
 
 export const VERDICT_LABELS: Record<DiagnosisVerdict, string> = {

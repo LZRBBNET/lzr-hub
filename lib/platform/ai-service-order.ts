@@ -1,5 +1,6 @@
 import { distanceMeters, safeVisitReference, visitAddressCandidate, visitPin, type VisitAddressProof } from "./visit-address-shared.ts";
 import { sanitizeHandoffText } from "../agent/handoff.ts";
+import { diagnoseConnection, scopeVisitDiagnosis } from "./connection-diagnosis-shared.ts";
 import { mapsLink } from "./triage-shared.ts";
 import type { ServiceOrderInput } from "../integrations/ixc/write-client.ts";
 import type { IxcServiceDiagnosisData } from "../integrations/ixc/types.ts";
@@ -76,15 +77,16 @@ export const MAX_CONTRACT_OPTIONS = 5;
 export interface AiServiceOrderDeps {
   enabled: boolean;
   requireVisitAddress?: boolean;
+  requireCurrentOpticalEvidence?: boolean;
   provider: {
-    getServiceDiagnosis(customerId: string, correlationId: string): Promise<IxcServiceDiagnosisData>;
+    getServiceDiagnosis(customerId: string, correlationId: string, confirmedLoginId?: string): Promise<IxcServiceDiagnosisData>;
     getServiceOrderContract(customerId: string, contractId: string, correlationId: string): Promise<{ id: string; customerId: string; status: string }>;
     getCustomerRecord(customerId: string, correlationId: string): Promise<Record<string, unknown> | undefined>;
     listOsSubjects(correlationId: string): Promise<Array<{ id: string }>>;
     listSectors(correlationId: string): Promise<Array<{ id: string }>>;
     listActiveContracts(customerId: string, correlationId: string): Promise<{ ids: string[]; complete: boolean }>;
     listContractLogins(customerId: string, contractId: string, correlationId: string): Promise<{ logins: Array<{ id: string; online: boolean | null }>; complete: boolean }>;
-    reconcileServiceOrder(customerId: string, contractId: string, orderId: string, correlationId: string): Promise<{ id: string; customerId: string; contractId: string; status: string; latitude?: number; longitude?: number }>;
+    reconcileServiceOrder(customerId: string, contractId: string, orderId: string, correlationId: string): Promise<{ id: string; customerId: string; contractId: string; status: string; latitude?: number; longitude?: number; loginId?: string; addressText?: string; bestTime?: string }>;
     getServiceOrderAddressSources(customerId: string, contractId: string, loginId: string | undefined, correlationId: string): Promise<{ customer: Record<string, unknown>; contract: Record<string, unknown>; login?: Record<string, unknown> }>;
     getCityAndState(cityId: string, correlationId: string): Promise<{ name: string; state: string } | undefined>;
     getOsSubjectConfig(subjectId: string, correlationId: string): Promise<{ id: string; addressOrigin: string; addressFormat: string; loginRequired: boolean; active: boolean } | undefined>;
@@ -104,6 +106,7 @@ export interface AiServiceOrderInput {
   contractId?: string;
   verifiedNoConnection?: boolean;
   visitAddressProof?: VisitAddressProof;
+  preferredVisitPeriod?: "manhã" | "tarde" | "qualquer";
   /** Localização que o cliente mandou pelo WhatsApp: entra na OS (coordenadas e link do mapa). O cadastro não muda. */
   location?: { latitude: number; longitude: number };
   /**
@@ -142,9 +145,17 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
   const corr = deps.correlationId;
   try {
     // Lido agora, não do diagnóstico guardado: OS aberta há um minuto conta.
-    const data = await deps.provider.getServiceDiagnosis(input.customerId, corr);
-    // A rota da Meta não pode cair no fluxo antigo que adivinhava a unidade pelo login offline.
-    const requireVisitAddress = deps.requireVisitAddress && baseSubject === AI_OS_SUBJECTS.noConnection;
+    const proof = input.visitAddressProof;
+    if (proof && proof.contractId !== input.contractId)
+      return { status: "blocked", detail: "Contrato da visita diferente do endereço confirmado." };
+    const data = await deps.provider.getServiceDiagnosis(input.customerId, corr, proof?.loginId);
+    const requireOptical = deps.requireCurrentOpticalEvidence &&
+      (baseSubject === AI_OS_SUBJECTS.noConnection || input.intent === "technical_no_connection" || input.intent === "technical_restart");
+    const exactData = proof ? scopeVisitDiagnosis(data, proof) : data;
+    const optical = requireOptical ? diagnoseConnection(exactData, [], deps.now?.().valueOf()).visitOpticalEvidence : undefined;
+    if (requireOptical && (!optical || (input.contractId && input.contractId !== optical.contractId)))
+      return { status: "blocked", detail: "Não confirmei leitura óptica atual no login do endereço afetado." };
+    const requireVisitAddress = (deps.requireVisitAddress && baseSubject === AI_OS_SUBJECTS.noConnection) || requireOptical;
     const activeBeforeOrder = requireVisitAddress ? await deps.provider.listActiveContracts(input.customerId, corr) : undefined;
     if (activeBeforeOrder && (!activeBeforeOrder.complete || !activeBeforeOrder.ids.length ||
         (activeBeforeOrder.ids.length > 1 && (!input.verifiedNoConnection || !input.visitAddressProof ||
@@ -152,16 +163,21 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       return { status: "blocked", detail: "Contrato da visita ainda não foi confirmado no atendimento." };
     // Só a família técnica conta como "já existe": OS antiga de outro assunto (cobrança, retirada)
     // não é o chamado deste problema — e bloquearia a OS para sempre (o 24088 tem 7 assim, de 2024).
-    const proof = input.visitAddressProof;
     if (proof && (!data.contracts.some(row => row.id === proof.contractId && row.status === "A" && row.internetStatus === "A") ||
         !data.logins.some(login => login.id === proof.loginId && login.contractId === proof.contractId && login.active !== false)))
       return { status: "blocked", detail: "O IXC não confirmou a conexão ativa deste endereço antes da visita." };
-    const open = data.openServiceOrders.find((item) => (!proof || !item.contractId || item.contractId === proof.contractId)
-      && AI_OS_FAMILY.has(item.subjectId ?? ""));
+    const bound = proof?.contractId ?? optical?.contractId ?? (input.verifiedNoConnection ? input.contractId : undefined);
+    const pending = data.openServiceOrders.filter(item => !["F", "C"].includes(item.status) &&
+      (AI_OS_FAMILY.has(item.subjectId ?? "") || (bound && !item.subjectId)));
+    const open = bound ? pending.find(item => item.contractId === bound)
+      ?? pending.find(item => !item.contractId || item.contractId === "0") : pending[0];
     if (open) {
-      if (input.verifiedNoConnection && (!input.contractId ||
-          !await deps.provider.reconcileServiceOrder(input.customerId, input.contractId, open.id, corr).catch(() => undefined)))
-        return { status: "blocked", detail: "Existe OS técnica, mas não confirmei que é neste contrato: a equipe confere." };
+      if (bound || input.verifiedNoConnection) {
+        const state = bound ? await deps.provider.reconcileServiceOrder(input.customerId, bound, open.id, corr).catch(() => undefined) : undefined;
+        if (!state || state.id !== open.id || state.contractId !== bound || state.customerId !== input.customerId || ["F", "C"].includes(state.status) ||
+            (proof && deps.requireCurrentOpticalEvidence && state.loginId !== proof.loginId))
+          return { status: "blocked", detail: "Existe OS técnica, mas não confirmei que está aberta neste contrato: a equipe confere." };
+      }
       return { status: "existing", orderId: open.id, detail: `Já existe OS técnica aberta (nº ${open.id}); não abri outra.` };
     }
     // Contrato e login lidos com prova de lista completa — o diagnóstico só traz 5 de cada.
@@ -202,6 +218,9 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       : noConnection && offline.length === 1 ? offline[0] : online.length === 1 ? online[0] : undefined;
 
     // Moto ou carro: poste/telhado (ou fibra sem sinal) é carro; dentro de casa é moto; sem saber, carro.
+    if (requireOptical && (!optical || !ofContract.complete || ofContract.logins.length !== 1 ||
+        contract.id !== optical.contractId || login?.id !== optical.loginId))
+      return { status: "blocked", detail: "O endereço ou login mudou antes da abertura; o suporte precisa conferir." };
     const fiberRx = data.fiber?.find((item) => item.loginId === login?.id)?.rxDbm ?? null;
     const climb = needsClimb(input.summary, fiberRx);
     const vehicle = vehicleFor(climb);
@@ -269,21 +288,27 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
     const message = (sanitizeHandoffText(`Aberta pela IA do LZR HUB${input.protocol ? ` (protocolo ${input.protocol})` : ""}, depois de tentar resolver com o cliente pelo WhatsApp.\n${input.summary}\n${team}`).slice(0, 1700) + pin).slice(0, 1800);
     const order: ServiceOrderInput = {
       customerId: input.customerId, contractId: contract.id, subjectId, sectorId: AI_OS_SECTOR, branchId: branchId ?? "", priority: AI_OS_PRIORITY, message,
-      loginId: login?.id, technicianId, bestTime: bestTimeCode(input.summary), protocol: input.protocol ?? undefined, address,
+      loginId: login?.id, technicianId, bestTime: input.preferredVisitPeriod === "manhã" ? "M" : input.preferredVisitPeriod === "tarde" ? "T" : input.preferredVisitPeriod === "qualquer" ? "Q" : bestTimeCode(input.summary), protocol: input.protocol ?? undefined, address,
     };
     const result = await requestServiceOrderOpen({
       customerId: input.customerId, contractId: contract.id, confirmedContract: confirmed, subjectId, sectorId: AI_OS_SECTOR, branchId,
       priority: AI_OS_PRIORITY, message, idempotencyKey: `ai-os:${input.ticketId}`, correlationId: corr, requestedBy: "ia@lzr-hub",
       knownSubjectIds: new Set(subjects.map((item) => item.id)), knownSectorIds: new Set(sectors.map((item) => item.id)),
-      openSubjects: new Set(data.openServiceOrders.map((item) => item.subjectId ?? "").filter(Boolean)),
+      openSubjects: new Set(data.openServiceOrders.filter((item) => !bound || !item.contractId || item.contractId === "0" || item.contractId === bound)
+        .map((item) => item.subjectId ?? "").filter(Boolean)),
       // A reserva cliente+assunto de uma OS antiga só cai se o IXC confirmar que aquela OS foi fechada.
+      verifyLegacyOtherAddress: async (_legacy, legacyContract, legacyOrder) => {
+        const state = await deps.provider.reconcileServiceOrder(input.customerId, legacyContract, legacyOrder, corr);
+        return state.id === legacyOrder && state.customerId === input.customerId && state.contractId === legacyContract;
+      },
       settleStaleScope: async (previous) => {
         let recorded: { serviceOrderId?: unknown; contractId?: unknown } = {};
         try { recorded = JSON.parse(previous.detail ?? "{}"); } catch { return false; }
         const previousId = String(recorded.serviceOrderId ?? ""), previousContract = String(recorded.contractId ?? "");
         if (!/^[1-9]\d*$/.test(previousId) || !/^[1-9]\d*$/.test(previousContract)) return false;
         const state = await deps.provider.reconcileServiceOrder(input.customerId, previousContract, previousId, corr);
-        return state.status === "F" || state.status === "C";
+        return state.id === previousId && state.customerId === input.customerId && state.contractId === previousContract &&
+          (state.status === "F" || state.status === "C");
       },
     }, deps.ledger, (correlationId) => deps.open(order, correlationId));
     // Primeira abertura traz o número em `raw.id`; reentrega do webhook (mesma chave) traz em `serviceOrderId`.
@@ -294,6 +319,14 @@ export async function openAiServiceOrder(deps: AiServiceOrderDeps, input: AiServ
       // "Abri a OS nº X" dependeria só da resposta da escrita — o IXC já respondeu 200 com erro no corpo.
       const back = await deps.provider.reconcileServiceOrder(input.customerId, contract.id, orderId, corr).catch(() => undefined);
       if (!back) return { status: "unknown", detail: `${result.detail} (${where}) A OS nº ${orderId} não foi confirmada na releitura do IXC; confira antes de informar o cliente.` };
+      if (proof && deps.requireCurrentOpticalEvidence) {
+        const normalizeAddress = (value: string | undefined) => (value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+        if (back.id !== orderId || back.customerId !== input.customerId || back.contractId !== contract.id ||
+            !back.status || ["F", "C"].includes(back.status) || back.loginId !== proof.loginId ||
+            !normalizeAddress(back.addressText) || normalizeAddress(back.addressText) !== normalizeAddress(order.address?.text.slice(0, 250)) ||
+            (order.bestTime !== "Q" && back.bestTime !== order.bestTime))
+          return { status: "unknown", detail: `O.S. nº ${orderId} retornada, mas login, endereço, período ou estado não conferem no IXC. Suporte deve reconciliar; não reabrir.` };
+      }
       if (proof?.pin) {
         const recordedPin = visitPin(back.latitude, back.longitude);
         // Aceita apenas o arredondamento do IXC, não a localização antiga do login.

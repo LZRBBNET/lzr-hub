@@ -251,3 +251,34 @@ test("valor da fatura usa o que está em aberto, não o valor cheio",()=>{
   const semAberto=IxcInvoiceMapper.map({id:"2",id_cliente:"9",status:"A",valor:"59.90"});
   assert.equal(semAberto.value,59.9,"sem valor_aberto, o valor cheio serve de reserva");
 });
+
+test("diagnóstico de vários endereços lê o login desconectado antes dos três mais recentes, sem ampliar as consultas", async () => {
+  const now = Date.parse("2026-12-04T22:30:00Z");
+  const customerId = "42";
+  const ids = ["44", "43", "42", "41"];
+  const contract = id => ({ id, id_cliente: customerId, status: "A", status_internet: "A" });
+  const logins = ids.map(id => ({ id, id_cliente: customerId, id_contrato: id, ativo: "S",
+    online: id === "41" ? "N" : "S", ultima_conexao_inicial: "2026-12-04 19:00:00", ultima_conexao_final: "2026-12-04 19:25:00" }));
+  const reads = [];
+  const provider = new IxcReadonlyProvider({ baseUrl: "https://ixc.example.invalid", token: "synthetic", allowedCustomerIds: [customerId], now: () => now,
+    fetcher: async (url, opts) => {
+      const endpoint = new URL(url).pathname.split("/").at(-1);
+      const query = JSON.parse(String(opts.body));
+      let rows = [];
+      if (endpoint === "cliente_contrato") rows = ids.map(contract);
+      if (endpoint === "radusuarios") rows = logins;
+      if (endpoint === "cliente") rows = [{ id: customerId }];
+      if (endpoint === "radpop_radio_cliente_fibra") {
+        reads.push(query.query);
+        rows = [{ id_login: query.query, sinal_rx: query.query === "41" ? "0.00" : "-19.0", data_sinal: "2026-12-04 19:28:00" }];
+      }
+      return Response.json({ total: rows.length, registros: rows });
+    } });
+  const result = await provider.getServiceDiagnosis(customerId, "multi");
+  assert.deepEqual(reads, ["41", "44", "43"]);
+  const { diagnoseConnection } = await import("../lib/platform/connection-diagnosis-shared.ts");
+  assert.equal(diagnoseConnection(result, [], now).visitMultiConnectionFinding, "optical_loss");
+  reads.length = 0;
+  await provider.getServiceDiagnosis(customerId, "selected", "42");
+  assert.deepEqual(reads, ["42"]);
+});

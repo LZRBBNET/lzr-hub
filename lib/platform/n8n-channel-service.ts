@@ -20,7 +20,7 @@ import { DISPATCH_QUESTION_REPLY, type ReplyOverrides } from "./reply-templates-
 import { AI_AGENT_SENDER, AI_SENDER, isAiSender } from "./conversation-state-shared.ts";
 import { AI_LIMIT_TEXT, aiReplyLimit } from "./ai-usage-limit-shared.ts";
 import { maskDocuments } from "./invoice-self-service-shared.ts";
-import { CLARIFY_BELOW, TRIAGE_MENU, listAsText, type InteractiveList } from "./triage-shared.ts";
+import { CLARIFY_BELOW, TRIAGE_MENU, isBusinessHours, nextOpeningText, asksVisitPeriod, visitPeriodChoice, visitPeriodQuestion, withLocalVisitPeriod, listAsText, type InteractiveList } from "./triage-shared.ts";
 import { agentTask } from "./agent-playbook-shared.ts";
 import type { DoubtBotInput, DoubtBotResult } from "./doubt-bot-service.ts";
 import {
@@ -103,11 +103,14 @@ export type AutoReplyDelivery =
 export type AutoReplySender = (input: { conversationId: string; text: string; inboundMessageId: string; interactive?: InteractiveList }) => Promise<AutoReplyDelivery>;
 
 export interface ChannelOptions {
+  directHumanEnabled?: boolean;
   /** When the ticket is with the team, preserve the inbound without repeating an old action. */
   holdActionInbound?: (input: ChannelMessageInput) => Promise<boolean>;
   trustActionUnavailable?: TrustActionStage;
   onTrustActionStage?: (stage:TrustActionStage) => void;
   technicalEmergency?: TechnicalEmergencyOptions;
+  /** Atendimento em fila, sem permissão para abrir, fechar ou alterar chamado. */
+  queuedStatusOnly?: { protocol: string | null; open: boolean; withTeam?: boolean; queue?: string | null };
   autoReply: boolean;
   /**
    * A última fala da conversa é uma mensagem que a BBNET disparou (modelo: boas-vindas, aniversário, pesquisa) e não há
@@ -256,9 +259,10 @@ export interface TriageHooks {
    * A fala é a resposta a algo que a IA pediu (o CPF da segunda via): é tratada
    * antes do classificador — que nem chega a ver o documento.
    */
+  requestHuman?(): Promise<{ protocol: string | null; queue: string }>;
   intercept?(text: string, context: { autoReply: boolean }): Promise<TriageTurn | undefined>;
   /** Depois de saber o assunto: um passo de autoatendimento no lugar da resposta aprovada (pedir o CPF, conferir o titular). */
-  afterClassify?(classified: Classification, context: { text: string; autoReply: boolean }): Promise<TriageTurn | undefined>;
+  afterClassify?(classified: Classification, context: { text: string; autoReply: boolean; confirmedLosReport?: boolean }): Promise<TriageTurn | undefined>;
   /**
    * O que vai no fim da resposta: o protocolo (na primeira) e, fora do horário, quando o
    * atendimento com pessoas volta. Com `request` (o assunto do pedido), a linha de pedido registrado.
@@ -298,6 +302,8 @@ export interface TriageTurn {
   interactive?: InteractiveList;
   /** A frase passa para o atendente. Sem valor, vale `promisesHuman(text)`. */
   handoff?: boolean;
+  /** Encaminhamento que a triagem já registrou e que deve contar nas métricas. */
+  handoffReason?: string;
   /** O atendimento já tem pedido registrado: a despedida não tira a conversa da fila da equipe. */
   keepInQueue?: boolean;
   storedCustomerText?: string;
@@ -401,6 +407,65 @@ export interface ChannelMessageInput {
  */
 export type LeadCapture = (input: { contactKey: string; text: string }) => Promise<unknown>;
 
+const CASE_PREFIX = "Sobre seu chamado:";
+const foldedTicketText = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+const CASE_WORD = /\b(?:chamado|ordem de servico|o\.s\.|visita|tecnico|protocolo)\b/;
+const TIME_QUESTION = /\b(?:que horas|qual (?:o )?horario|a que horas|quando (?:vem|chega|vai vir|vai vim)|vai ser (?:quando|hoje|amanha))\b/;
+const STATUS_WORD = /\b(?:previsao|status|retorno|novidade|sobre|em aberto|aberto|andamento|vai (?:vir|vim)|quando|que horas|ninguem (?:me )?responde)\b/;
+
+export function queuedTicketFollowupKind(text: string): "status" | "explicit" | "related" | "greeting" | undefined {
+  const value = foldedTicketText(text);
+  if (!value || value.length > 180 || /\b(?:pix|boleto|cpf|cnpj|pagamento|paguei|fatura|cobranca|desbloqueio|desbloquear|cancelar|reagendar|abra|abrir|criar|fecha|fechar)\b/.test(value) || /\d{7,}/.test(value)) return;
+  if (CASE_WORD.test(value) && STATUS_WORD.test(value)) return "explicit";
+  if (TIME_QUESTION.test(value)) return "related";
+  if (/\b(?:qual (?:e )?a previsao|tem (?:alguma )?(?:previsao|novidade)|algum retorno|alguma novidade|como (?:ta|esta|ficou) (?:o|meu) (?:chamado|atendimento)|status (?:do|da|de) (?:chamado|atendimento|visita)|quando (?:(?:o tecnico|a equipe) )?(?:vem|chega|vai vir)|vai (?:vir|vim) (?:hoje|amanha)|continu[ao] (?:sem (?:internet|conexao)|igual)|ainda (?:to|estou|ta) sem (?:internet|conexao)|ninguem (?:me )?responde|podem me responder)\b/.test(value)) return "status";
+  if (publicGreeting(text)) return "greeting";
+}
+
+export const isQueuedTicketFollowup = (text: string) => !!queuedTicketFollowupKind(text);
+
+export function queuedTicketAnchor(rows: ChannelMessageRow[], now: number, quotedId?: string | null): boolean {
+  const row = [...rows].reverse().find(r => r.role !== "suggestion");
+  const at = Date.parse(row?.createdAt ?? "");
+  return !!row && row.role === "agent" && row.sentBy === AI_SENDER && row.content.startsWith(CASE_PREFIX) &&
+    !!row.externalMessageId && (!quotedId || quotedId === row.externalMessageId) &&
+    now >= at && now - at < 10 * 60_000;
+}
+
+export function queuedTicketReply(current: NonNullable<ChannelOptions["queuedStatusOnly"]>, at: Date) {
+  if (!current.open) return `${CASE_PREFIX} entendo que você queira uma atualização. Não encontrei um chamado aberto por aqui e não abri outro.`;
+  const isTechnical = current.queue === "tecnico";
+  const isFinance = current.queue === "financeiro";
+  const afterHours = !isBusinessHours(at);
+  const team = isFinance ? "Financeiro" : isTechnical ? "suporte técnico"
+    : current.queue === "comercial" ? "Comercial" : "atendimento";
+  const protocol = current.protocol && /^\d{14}$/.test(current.protocol) ? `\n\nProtocolo do atendimento: ${current.protocol}` : "";
+  if (isFinance) {
+    const status = current.withTeam
+      ? "Seu chamado está na fila do Financeiro pra uma atendente conferir o que aconteceu."
+      : "Seu chamado com o Financeiro continua aberto.";
+    const hours = afterHours
+      ? ` O atendimento do Financeiro volta ${nextOpeningText(at)}. Ainda não tenho um horário de retorno confirmado.`
+      : "";
+    return `${CASE_PREFIX} entendo que você queira uma posição. ${status}${hours}${protocol}`;
+  }
+  const status = current.withTeam ? `Seu atendimento segue na fila do ${team}.`
+    : isTechnical ? "Seu atendimento técnico segue aberto."
+    : current.queue === "comercial" ? "Seu atendimento com o Comercial segue aberto." : "Seu atendimento segue aberto.";
+  const hours = afterHours ? isTechnical
+    ? ` O suporte volta ${nextOpeningText(at)}. Esse é o horário do suporte, não da visita.`
+    : ` A equipe do ${team} volta ${nextOpeningText(at)}.`
+    : "";
+  const pending = isTechnical ? " Ainda não tenho um horário de visita pra te passar." : " Ainda não tenho um prazo de retorno pra te passar.";
+  return `${CASE_PREFIX} sei que é chato ficar sem uma previsão. ${status}${hours}${pending}${protocol}`;
+}
+
+/** Pedido explícito e inteiro; menção, negação e pedidos mistos não acionam este atalho. */
+export function isDirectHumanRequest(text: string) {
+  const v = foldedTicketText(text).replace(/[.!?,]+/g, " ").replace(/\s+/g, " ").trim();
+  return v.length <= 150 && /^(?:(?:oi|ola|bom dia|boa tarde|boa noite) )?(?:por favor )?(?:(?:quero|preciso|gostaria de|posso|prefiro) (?:de )?falar (?:com )?|(?:me )?(?:passa|passe|transfere|transfira) (?:pra |para )?|(?:chama|chame) )(?:(?:um|uma|o|a) )?(?:atendente|humano|humana|pessoa|supervisor|supervisora)(?: por favor)?$/.test(v);
+}
+
 export async function processChannelMessage(
   repository: ChannelRepository,
   input: ChannelMessageInput,
@@ -413,6 +478,27 @@ export async function processChannelMessage(
   if (stored !== (input.storedText ?? input.text)) input = { ...input, storedText: stored };
   const existing = await repository.findIdempotent(input.idempotencyKey);
   if (existing) return existing;
+  if (options.directHumanEnabled && options.triage?.requestHuman && isDirectHumanRequest(input.text)) {
+    const sameQueue = await options.triage.requestHuman().catch(() => undefined);
+    const handoff = !!sameQueue;
+    const protocol = sameQueue?.protocol && /^\d{14}$/.test(sameQueue.protocol) ? `\n\nProtocolo do atendimento: ${sameQueue.protocol}` : "";
+    const team = sameQueue?.queue === "tecnico" ? " do Suporte" : sameQueue?.queue === "financeiro" ? " do Financeiro"
+      : sameQueue?.queue === "comercial" ? " do Comercial" : " de Atendimento";
+    const reply = handoff
+      ? `Claro. Seu atendimento já está na fila${team} para uma pessoa continuar por aqui.${protocol}`
+      : "Entendi que você quer falar com uma pessoa. Não consegui confirmar o encaminhamento agora.";
+    if (!options.autoReply || !options.send || !!aiReplyLimit(await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => []), options.now ?? Date.now())) {
+      if (handoff) return holdActionTurn(repository, input, options, "pedido direto registrado na fila humana");
+      const response = { response: null, autoReply: false, status: "human_queue_unconfirmed", handoff: false, correlationId: input.correlationId };
+      await repository.saveMessages(CHANNEL_NAME, input.externalConversationId, [{ role: "customer", content: input.storedText ?? input.text, correlationId: input.correlationId, externalMessageId: input.idempotencyKey }]);
+      await repository.saveIdempotency(input.idempotencyKey, CHANNEL_NAME, input.externalConversationId, response);
+      return response;
+    }
+    return triageTurn(repository, input, metrics, { ...options, triage: undefined }, {
+      text: reply, intent: "human_handoff", status: handoff ? "human_queue_confirmed" : "human_queue_unconfirmed",
+      label: "Pedido direto de atendente", handoff, handoffReason: handoff ? "customer_requested_human" : undefined, keepInQueue: true,
+    }, { intent: "human_handoff", confidence: 1, source: "flow" });
+  }
   // Teto de respostas da IA por número (`ai-usage-limit-shared.ts`): antes de qualquer caminho que chame o modelo.
   if (options.autoReply) {
     const limit = aiReplyLimit(await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => []), options.now ?? Date.now());
@@ -424,6 +510,18 @@ export async function processChannelMessage(
       }).catch(() => undefined);
       return currentTurnClarification(repository, input, metrics, options, AI_LIMIT_TEXT, true);
     }
+  }
+  if (options.queuedStatusOnly) {
+    if (!options.autoReply || !options.send) return holdActionTurn(repository, input, options, "atendimento em fila; resposta automática indisponível");
+    const now = options.now ?? Date.now();
+    const history = await repository.getHistory(CHANNEL_NAME, input.externalConversationId).catch(() => undefined);
+    if (!history) return holdActionTurn(repository, input, options, "histórico indisponível para confirmar resposta de fila");
+    const last = [...history].reverse().filter(row => row.role !== "suggestion").slice(0, 2);
+    const at = Date.parse(last[0]?.createdAt ?? "");
+    if (last[0]?.role === "agent" && last[0].content.startsWith(CASE_PREFIX) && last[1]?.role === "customer" &&
+        foldedTicketText(last[1].content) === foldedTicketText(input.text) && now >= at && now - at < 2 * 60_000)
+      return holdActionTurn(repository, input, options, "posição na fila já informada para a mesma pergunta");
+    return currentTurnClarification(repository, input, metrics, options, queuedTicketReply(options.queuedStatusOnly, new Date(now)), true);
   }
   const greeting = publicGreeting(input.text);
   const handedOff = options.doubtBot?.handedOff || options.trustActionUnavailable === "ticket_handoff";
@@ -606,6 +704,26 @@ export async function processChannelMessage(
   // O assunto do atendimento guia a conversa: "de manhã" ou "sim" no meio da triagem não troca o assunto.
   const confident = classified.source === "menu" || (classified.confidence >= CLARIFY_BELOW && classified.intent !== "general_information");
   const topic = (agent && !confident && context?.topic ? context.topic : classified.intent) as Intent;
+  // A cor sem a sigla da luz não identifica a falha, nem é autorização para abrir ordem.
+  // A confirmação tem que pertencer à pergunta que o cliente acabou de receber, neste protocolo.
+  if (agent && options.autoReply && !handedOff && !context?.registered &&
+      context?.topic?.startsWith("technical_") && context.openedAt) {
+    const last = currentTicketRows(historyRows, context.openedAt).filter(row => row.role === "customer" || row.role === "agent").at(-1);
+    if (last?.role === "agent" && last.content.includes(RED_LIGHT_CLARIFICATION) &&
+        /^(?:a luz )?(?:e (?:a |o )?)?los(?: (?:esta |ta )?(?:vermelha|piscando))?[.!]*$/.test(normalizedActionText(input.text))) {
+      const outage: Classification = { intent: "technical_no_connection", confidence: 1, source: "flow" };
+      const checked = await options.triage?.afterClassify?.(outage, { text: input.text, autoReply: true, confirmedLosReport: true });
+      return triageTurn(repository, input, metrics, options, checked ?? {
+        text: "Entendi que é a luz LOS. Deixei o caso com o suporte para conferir o endereço e o sinal no IXC antes de abrir uma O.S.",
+        status: "replied", intent: outage.intent, label: "Relato de LOS para conferência no IXC", handoff: true,
+      }, outage);
+    }
+    const next = last?.role === "agent" ? redLightFollowup(input.text, last.content) : undefined;
+    if (next) return triageTurn(repository, input, metrics, options, {
+      text: next, status: "waiting_customer", intent: context.topic as Intent, label: "Confirmar qual luz está vermelha",
+      clarifying: true, handoff: false,
+    }, { intent: context.topic as Intent, confidence: 1, source: "flow" });
+  }
   const botAnswers = !!options.doubtBot && (agent
     ? !(AGENT_FLOW_INTENTS.has(topic) && context?.identified)
     : !options.autoReply && !menuIntent && DOUBT_INTENTS.has(classified.intent));
@@ -682,6 +800,18 @@ ${footer}` : opened;
 
 const normalizedActionText = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
 
+const RED_LIGHT_CLARIFICATION = "Qual é a sigla escrita ao lado da luz vermelha?";
+
+export function redLightFollowup(answer: string, previousQuestion: string): string | undefined {
+  const prior = normalizedActionText(previousQuestion);
+  const said = normalizedActionText(answer).replace(/[.!]+$/, "");
+  if (!prior.includes("?") || !/\b(?:luz\w*|led\w*)\b/.test(prior) || !/\bvermelh\w*\b/.test(prior) ||
+      /\b(?:qual|sigla|nome|escrito|los|pon|power|internet) (?:da luz|esta|ta|ao lado|diz|aparece|e que)/.test(prior) ||
+      /\b(?:qual (?:e )?a? ?(?:sigla|luz)|sigla ao lado|nome da luz|o que esta escrito)\b/.test(prior)) return undefined;
+  if (!/^(?:(?:a|uma|alguma) )?(?:luz(?:inha)? |led )?(?:(?:ta|esta|ficou|tem) )?vermelh[ao](?: agora)?$/.test(said)) return undefined;
+  return `Entendi. Só pela cor não dá pra saber o que aconteceu na conexão. ${RED_LIGHT_CLARIFICATION}`;
+}
+
 /** As falas desde a abertura do atendimento. Sem data de abertura (ou fala sem carimbo), só as 6 últimas. */
 function currentTicketRows(rows: ChannelMessageRow[], openedAt?: string): ChannelMessageRow[] {
   const since = openedAt ? Date.parse(openedAt) - 5_000 : NaN;
@@ -721,9 +851,7 @@ export function repeatsEarlierQuestion(reply: string, rows: ChannelMessageRow[])
 }
 
 /** A ficha da visita quando o IXC mostrou que o sinal não chega na casa: o período que o cliente escolheu. */
-function noSignalSummary(text: string, rows: ChannelMessageRow[]): string {
-  const said = normalizedActionText(text);
-  const period = /\bmanha\b/.test(said) && !/\btarde\b/.test(said) ? "manhã" : /\btarde\b/.test(said) && !/\bmanha\b/.test(said) ? "tarde" : "qualquer";
+function noSignalSummary(period: NonNullable<ReturnType<typeof visitPeriodChoice>>, rows: ChannelMessageRow[]): string {
   const relato = lastCustomerTexts(rows, 3).map((value) => sanitizeHandoffText(value).replace(/\s+/g, " ").trim()).filter(Boolean).join(" / ").slice(0, 300);
   return `Sem internet: o IXC mostra que o sinal não chega na casa do cliente (visita técnica sem perguntas de reinício).\nRelato do cliente: ${relato}\nPrecisa subir em poste ou telhado: não sei\nMelhor período: ${period}`;
 }
@@ -835,7 +963,7 @@ async function doubtBotTurn(
   const early = bot.agent ? options.triage?.context?.() : undefined;
   const earlyAgent = [...currentTicketRows(agentInput?.rows ?? [], early?.openedAt)].reverse().find((row) => row.role === "agent");
   const answeringVisit = !!bot.agent && !!early && early.signal === "missing" && !early.registered && (early.topic ?? classified.intent).startsWith("technical_")
-    && !!earlyAgent && (/manh[aã] ou tarde/i.test(earlyAgent.content) || earlyAgent.content.includes(LOCATION_ASK_MARK));
+    && !!earlyAgent && (asksVisitPeriod(earlyAgent.content) || earlyAgent.content.includes(LOCATION_ASK_MARK));
   let result: DoubtBotResult;
   if (answeringVisit) result = { kind: "answer", text: "", sources: [], state: "ongoing" };
   else try { result = await bot.answer({ question, intent: classified.intent, history, ...(agentInput ? { task: agentInput.task, facts: agentInput.facts } : {}) }); } catch { result = { kind: "failed", reason: "Erro inesperado no robô de dúvidas." }; }
@@ -864,16 +992,16 @@ async function doubtBotTurn(
     return currentTurnClarification(repository, input, metrics, options, aboutUnlock ? TRUST_CONFIRM_QUESTION : "Me conta só pra eu entender direitinho: o que você precisa agora? 😊");
   }
   const already = !trustAction && !!bot.agent && result.state === "request_complete" && !!options.triage?.context?.().registered;
-  // Pedido técnico: o cliente quer saber quando vem o técnico ("vai vim amanhã de manhã?", 27/11) — a data não é da IA,
-  // mas o próximo passo é: o técnico liga antes de ir. Sem isso, "já está anotado" não respondia a pergunta.
+  // Uma ficha registrada não prova O.S., visita ou ligação. A equipe pode combinar esses detalhes por aqui.
   const technical = (options.triage?.context?.().topic ?? classified.intent).startsWith("technical_");
   if (already) result = { ...result, text: technical
-    ? "Já está anotado, com o período que você escolheu. O técnico entra em contato antes de ir, para combinar o dia e confirmar se tem alguém em casa. Se precisar de mais alguma coisa, é só me chamar."
+    ? "Seu pedido está registrado, tá bom? A equipe de suporte pode confirmar por aqui se será necessária uma visita e combinar os detalhes com você. 💚"
     : "Já está anotado, tá bom? A equipe da BBNET continua por aqui. Se precisar de mais alguma coisa, é só me chamar.", state: "ongoing" };
   // Cliente irritado num problema técnico, ou a IA prestes a repetir uma pergunta (David, 30/11: "ESTÁ TUDO SEM
   // FUNCIONAR, E PRECISO QUE ALGUEM VENHA AQUI", "O TECNICO NÃO SOU EU NÃO", e a IA perguntou do fio de novo). Regra
   // do Vinícius (01/12): nunca repetir, e já gerar a OS. O pedido fecha com o que se sabe; o que falta vira "não sei".
   let requestIntent = classified.intent;
+  let apologizeOnTechnicalClose = false;
   if (!trustAction && !!bot.agent && result.state === "ongoing" && !already && !options.triage?.context?.().registered) {
     const context = options.triage?.context?.();
     // Só as falas DESTE atendimento (teste de 01/12: um "manhã ou tarde?" de 27/11 no mesmo número fechou o pedido na
@@ -884,18 +1012,21 @@ async function doubtBotTurn(
     const irritated = technicalTalk && customerIrritated(input.text, rows);
     // Sem sinal na casa e a IA já perguntou o período: a resposta fecha o pedido, sem mais perguntas (a OS sai).
     const lastAgent = [...rows].reverse().find((row) => row.role === "agent");
-    const periodAsked = !!lastAgent && /manh[aã] ou tarde/i.test(lastAgent.content);
+    const periodAsked = !!lastAgent && asksVisitPeriod(lastAgent.content);
     const locationAsked = !!lastAgent && lastAgent.content.includes(LOCATION_ASK_MARK);
-    const saidPeriod = /\b(manh[aã]|tarde|qualquer|tanto faz)\b/i.test(input.text);
+    const saidPeriod = visitPeriodChoice(input.text);
     // Pedimos a localização e o cliente escreveu (a localização em si chega pela rota da Meta): se já disse o período,
     // a OS sai com o endereço do cadastro; senão, a pergunta do período — sem insistir na localização.
     if (technical && context?.signal === "missing" && locationAsked && !saidPeriod) {
       result = { ...result, state: "ongoing", text: NO_LOCATION_PERIOD_TEXT };
-    } else if (technical && context?.signal === "missing" && (periodAsked || (locationAsked && saidPeriod))) {
+    } else if (technical && context?.signal === "missing" && periodAsked && !saidPeriod && !irritated) {
+      result = { ...result, state: "ongoing", text: visitPeriodQuestion(new Date(options.now ?? Date.now())) };
+    } else if (technical && context?.signal === "missing" && (periodAsked || locationAsked) && saidPeriod) {
       requestIntent = topic;
-      result = { ...result, state: "request_complete", text: "Combinado!", summary: noSignalSummary(input.text, rows) };
+      result = { ...result, state: "request_complete", text: "Combinado!", summary: noSignalSummary(saidPeriod, rows) };
     } else if (irritated) {
       requestIntent = topic;
+      apologizeOnTechnicalClose = true;
       result = { ...result, state: "request_complete", text: "Entendi, me desculpa pelas perguntas! Já vou deixar a visita técnica registrada pra você.", summary: irritatedSummary(input.text, rows) };
     } else if (technicalTalk && repeatsEarlierQuestion(result.text, rows)) {
       // Sinal chegando e as perguntas não deram resposta satisfatória (Vinícius, 01/12): passa à atendente, sem OS.
@@ -907,6 +1038,9 @@ async function doubtBotTurn(
         result = { ...result, state: "request_complete", text: "Pra não te fazer perder tempo, já vou deixar a visita técnica registrada pra você.", summary: irritatedSummary(input.text, rows) };
       }
     }
+  }
+  if (!trustAction && !!bot.agent && technical && result.state === "ongoing") {
+    result = { ...result, text: withLocalVisitPeriod(result.text, new Date(options.now ?? Date.now())) };
   }
   const request = !trustAction && !!bot.agent && result.state === "request_complete";
   if (request) await options.triage?.registerRequest?.(result.summary ?? result.text, requestIntent).catch(() => undefined);
@@ -931,7 +1065,9 @@ async function doubtBotTurn(
     result = { ...result, text: text ?? "Não consegui verificar a solicitação de liberação. Não tenho uma confirmação do sistema.", sources: [] };
   }
   const footer = options.triage?.footer(request ? { request: requestIntent, serviceOrder } : bot.agent ? { handoff } : undefined);
-  const text = footer ? `${result.text}
+  // O desfecho tecnico vem do sistema, nao do texto livre do modelo.
+  const text = footer && request && requestIntent.startsWith("technical_") ? (apologizeOnTechnicalClose ? "Entendi, me desculpa pelas perguntas!\n\n" + footer : footer)
+    : footer ? `${result.text}
 
 ${footer}` : result.text;
   const delivery = await deliver({ ...options, autoReply: true, send: bot.send }, input, text);
@@ -971,7 +1107,7 @@ async function triageTurn(
   const shown = turn.interactive ? `${text}\n\n${listAsText(turn.interactive)}` : text;
   const response = await recordTurn(repository, input, metrics, {
     content: delivery.sent ? delivery.text ?? shown : shown, delivery, status: delivery.sent ? turn.status : SUGGESTED_STATUS,
-    intent: turn.intent, handoff: false, handoffReason: null, classified, label: turn.label,
+    intent: turn.intent, handoff: !!turn.handoffReason, handoffReason: turn.handoffReason ?? null, classified, label: turn.label,
     sender: agentSender(options, handoff || !!turn.keepInQueue),
   });
   await options.triage?.record({ intent: turn.intent, source: classified.source, confidence: classified.confidence, clarifying: !!turn.clarifying, delivered: delivery.sent, protocolIncluded: !!footer, handoff: agent && handoff });

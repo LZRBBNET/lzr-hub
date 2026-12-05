@@ -189,6 +189,35 @@ export function nextOpeningText(at: Date = new Date()): string {
   return "no próximo dia útil";
 }
 
+/** Preferência pelo período, não reserva de visita nem promessa de disponibilidade. */
+export function visitPeriodQuestion(at: Date): string {
+  const local = saoPaulo(at);
+  if (!isWorkday(local) || local.minutes >= BUSINESS_SHIFTS.at(-1)![1])
+    return "Para uma possível visita em outro dia, você prefere de manhã ou à tarde?";
+  if (local.minutes >= BUSINESS_SHIFTS[0][1])
+    return "A manhã de hoje já passou. Para uma possível visita, você prefere à tarde ou de manhã em outro dia?";
+  return "Para uma possível visita, qual período é melhor pra você: manhã ou tarde?";
+}
+
+export function asksVisitPeriod(text: string): boolean {
+  return /manh[aã]\s+ou\s+(?:[àa]\s+)?tarde|tarde\s+ou\s+(?:de\s+)?manh[aã]/iu.test(text);
+}
+
+export function visitPeriodChoice(text: string): "manhã" | "tarde" | "qualquer" | undefined {
+  const normalized = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/[.!]+$/, "")
+    .replace(/^(?:eu prefiro|prefiro|pode ser|fica melhor|melhor) /, "");
+  if (/^(?:(?:de|pela|na) )?manha$/.test(normalized)) return "manhã";
+  if (/^(?:(?:de|a|pela|na) )?tarde$/.test(normalized)) return "tarde";
+  if (/^(?:qualquer(?: horario| periodo)?|tanto faz)$/.test(normalized)) return "qualquer";
+  return undefined;
+}
+export function withLocalVisitPeriod(text: string, at: Date): string {
+  return text.replace(/[^.!?\n]*\bmanh[aã]\s+ou\s+(?:[àa]\s+)?tarde[^.!?\n]*\?/giu, (question) => {
+    const suffix = question.trimStart();
+    return question.slice(0, question.length - suffix.length) + visitPeriodQuestion(at);
+  });
+}
+
 /** "Hoje é feriado (Natal). " quando é, para o cliente entender por que não há gente num dia de semana. */
 function holidayPrefix(at: Date): string {
   const today = saoPaulo(at);

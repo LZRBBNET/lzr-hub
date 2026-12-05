@@ -101,7 +101,7 @@ export interface IxcWriteOperationsRepository {
   record(entry: Omit<IxcWriteLedgerRow, "id" | "createdAt">): Promise<IxcWriteLedgerRow>;
   claim(entry: Omit<IxcWriteLedgerRow, "id" | "createdAt">): Promise<boolean>;
   /** Fecha a reserva pendente. `operation` existe para o desbloqueio de confiança; o padrão é a OS. */
-  finishClaim(key: string, status: IxcWriteStatus, detail: string, operation?: string): Promise<void>;
+  finishClaim(key: string, status: IxcWriteStatus, detail: string, operation?: string, expectedId?: string): Promise<void>;
   lastSuccessAt(operation: string, invoiceId: string): Promise<string | null>;
   listSince(sinceIso: string): Promise<IxcWriteLedgerRow[]>;
   /**
@@ -109,7 +109,7 @@ export interface IxcWriteOperationsRepository {
    * continua no ledger (auditoria prova a decisão). Só para reserva de escopo cuja OS o IXC
    * confirmou fechada — sem isso, a reserva cliente+assunto prendia o cliente para sempre.
    */
-  retireClaim?(operation: string, key: string, detail: string): Promise<void>;
+  retireClaim?(operation: string, key: string, expectedId: string, detail: string): Promise<void>;
 }
 
 export class DbIxcWriteOperationsRepository implements IxcWriteOperationsRepository {
@@ -138,14 +138,16 @@ export class DbIxcWriteOperationsRepository implements IxcWriteOperationsReposit
       .returning({ id: ixcWriteOperations.id });
     return rows.length === 1;
   }
-  async finishClaim(key: string, status: IxcWriteStatus, detail: string, operation = "service_order.open"): Promise<void> {
+  async finishClaim(key: string, status: IxcWriteStatus, detail: string, operation = "service_order.open", expectedId?: string): Promise<void> {
     await this.db.update(ixcWriteOperations).set({ status, detail, updatedAt: new Date().toISOString() })
-      .where(and(eq(ixcWriteOperations.operation, operation), eq(ixcWriteOperations.idempotencyKey, key), eq(ixcWriteOperations.status, "pending")));
+      .where(and(eq(ixcWriteOperations.operation, operation), eq(ixcWriteOperations.idempotencyKey, key),
+        eq(ixcWriteOperations.status, "pending"), expectedId ? eq(ixcWriteOperations.id, expectedId) : undefined));
   }
-  async retireClaim(operation: string, key: string, detail: string): Promise<void> {
+  async retireClaim(operation: string, key: string, expectedId: string, detail: string): Promise<void> {
     const now = new Date().toISOString();
-    await this.db.update(ixcWriteOperations).set({ idempotencyKey: `${key}:encerrada:${now}`, detail, updatedAt: now })
-      .where(and(eq(ixcWriteOperations.operation, operation), eq(ixcWriteOperations.idempotencyKey, key)));
+    await this.db.update(ixcWriteOperations).set({ idempotencyKey: `${key}:encerrada:${expectedId}`, detail, updatedAt: now })
+      .where(and(eq(ixcWriteOperations.operation, operation), eq(ixcWriteOperations.idempotencyKey, key),
+        eq(ixcWriteOperations.id, expectedId), eq(ixcWriteOperations.status, "success")));
   }
 
   async lastSuccessAt(operation: string, invoiceId: string): Promise<string | null> {
@@ -175,13 +177,14 @@ export class MemoryIxcWriteOperationsRepository implements IxcWriteOperationsRep
     this.rows.push({ ...entry, id: randomUUID(), createdAt: new Date().toISOString() });
     return true;
   }
-  async finishClaim(key: string, status: IxcWriteStatus, detail: string, operation = "service_order.open"): Promise<void> {
-    const row = this.rows.find(row => row.operation === operation && row.idempotencyKey === key && row.status === "pending");
+  async finishClaim(key: string, status: IxcWriteStatus, detail: string, operation = "service_order.open", expectedId?: string): Promise<void> {
+    const row = this.rows.find(row => row.operation === operation && row.idempotencyKey === key && row.status === "pending" &&
+      (!expectedId || row.id === expectedId));
     if (row) { row.status = status; row.detail = detail; }
   }
-  async retireClaim(operation: string, key: string, detail: string): Promise<void> {
-    const row = this.rows.find(row => row.operation === operation && row.idempotencyKey === key);
-    if (row) { row.idempotencyKey = `${key}:encerrada:${new Date().toISOString()}`; row.detail = detail; }
+  async retireClaim(operation: string, key: string, expectedId: string, detail: string): Promise<void> {
+    const row = this.rows.find(row => row.operation === operation && row.idempotencyKey === key && row.id === expectedId && row.status === "success");
+    if (row) { row.idempotencyKey = `${key}:encerrada:${expectedId}`; row.detail = detail; }
   }
 
   async lastSuccessAt(operation: string, invoiceId: string) {
@@ -320,6 +323,8 @@ export interface ServiceOrderRequest {
    * Só quem passa a prova libera a reserva antiga; a tela de atendimento não passa, e segue como antes.
    */
   settleStaleScope?: (previous: IxcWriteLedgerRow) => Promise<boolean>;
+  /** Só autoriza outro endereço se a ordem legada foi lida de volta com o vínculo original. */
+  verifyLegacyOtherAddress?: (previous: IxcWriteLedgerRow, contractId: string, orderId: string) => Promise<boolean>;
 }
 
 /**
@@ -373,25 +378,51 @@ export async function requestServiceOrderOpen(
   }
   // A second key/device must not bypass the first reservation. This gate is
   // deliberately durable until an audited remote reconciliation can release it.
-  const scopeKey = createHash("sha256").update(JSON.stringify([request.customerId, request.subjectId])).digest("hex");
-  const scopeEntry = { operation: "service_order.scope", idempotencyKey: scopeKey,
-    customerId: request.customerId, invoiceId: `assunto:${request.subjectId}`, status: "pending" as const,
+  const family = ["9", "14", "49", "116", "118"];
+  const scopeOperation = "service_order.scope";
+  const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const v2 = process.env.FEATURE_IXC_OS_CONTRACT_RESERVATION === "true" && family.includes(request.subjectId);
+  const scopeKey = v2 ? digest(["v2", request.customerId, request.contractId, "technical"]) : digest([request.customerId, request.subjectId]);
+  const rejectScope = async () => {
+    const detail = "Já existe tentativa reservada ou pendente de conferência. Confira o vínculo no IXC; não abra outra automaticamente.";
+    await repository.finishClaim(request.idempotencyKey, "blocked", detail);
+    return { status: "blocked" as const, detail };
+  };
+  if (v2) {
+    // Só ativar onde todos os escritores técnicos já estiverem nesta versão.
+    // Consultar todas as chaves antigas; uma resposta perdida não vira autorização.
+    for (const subject of family) {
+      const legacy = await repository.findByIdempotencyKey(scopeOperation, digest([request.customerId, subject]));
+      if (!legacy) continue;
+      if (legacy.status !== "success" || legacy.customerId !== request.customerId) return rejectScope();
+      let record: { serviceOrderId?: unknown; contractId?: unknown } = {};
+      try { record = JSON.parse(legacy.detail ?? ""); } catch { return rejectScope(); }
+      const oldId = String(record.serviceOrderId ?? ""), oldContract = String(record.contractId ?? "");
+      if (![oldId, oldContract].every(id => /^[1-9]\d{0,31}$/.test(id))) return rejectScope();
+      const verified = oldContract === request.contractId
+        ? await request.settleStaleScope?.(legacy).catch(() => false)
+        : await request.verifyLegacyOtherAddress?.(legacy, oldContract, oldId).catch(() => false);
+      if (!verified) return rejectScope();
+    }
+  }
+  const scopeEntry = { operation: scopeOperation, idempotencyKey: scopeKey,
+    customerId: request.customerId, invoiceId: v2 ? `tecnico:contrato:${request.contractId}` : `assunto:${request.subjectId}`, status: "pending" as const,
     requestedBy: request.requestedBy, correlationId: request.correlationId,
     detail: "Escopo reservado para abertura de OS; liberação exige reconciliação auditada." };
   let scoped = await repository.claim(scopeEntry);
   if (!scoped && request.settleStaleScope && repository.retireClaim) {
     // A reserva antiga só cai com prova do IXC de que a OS dela acabou — é a reconciliação auditada.
-    const previous = await repository.findByIdempotencyKey("service_order.scope", scopeKey);
-    if (previous && await request.settleStaleScope(previous).catch(() => false)) {
-      await repository.retireClaim("service_order.scope", scopeKey, `${previous.detail} | Encerrada: o IXC confirmou a OS anterior fechada (${request.correlationId}).`);
+    const previous = await repository.findByIdempotencyKey(scopeOperation, scopeKey);
+    if (previous?.status === "success" && previous.customerId === request.customerId &&
+        await request.settleStaleScope(previous).catch(() => false)) {
+      await repository.retireClaim(scopeOperation, scopeKey, previous.id, `${previous.detail} | Encerrada: o IXC confirmou a OS anterior fechada (${request.correlationId}).`);
       scoped = await repository.claim(scopeEntry);
     }
   }
-  if (!scoped) {
-    const detail = "Já existe tentativa reservada para este cliente e assunto. Confira a OS original; não abra outra.";
-    await repository.finishClaim(request.idempotencyKey, "blocked", detail);
-    return { status: "blocked", detail };
-  }
+  if (!scoped) return rejectScope();
+  const ownedScope = await repository.findByIdempotencyKey(scopeOperation, scopeKey);
+  if (!ownedScope || ownedScope.status !== "pending" || ownedScope.customerId !== request.customerId ||
+      ownedScope.correlationId !== request.correlationId) return rejectScope();
   try {
     const result = await callIxc(request.correlationId);
     const id = String(result.raw.id ?? "");
@@ -400,7 +431,7 @@ export async function requestServiceOrderOpen(
     const detail = `OS retornada pelo IXC: ${id}. Confira o vínculo e estado no ERP.`;
     await repository.finishClaim(request.idempotencyKey, "success", JSON.stringify({ detail, serviceOrderId: id, contractId: request.contractId }));
     // A reserva de escopo guarda QUAL OS ela gerou: é o que permite provar, depois, que ela acabou.
-    await repository.finishClaim(scopeKey, "success", JSON.stringify({ serviceOrderId: id, contractId: request.contractId }), "service_order.scope").catch(() => undefined);
+    await repository.finishClaim(scopeKey, "success", JSON.stringify({ serviceOrderId: id, contractId: request.contractId }), scopeOperation, ownedScope.id).catch(() => undefined);
     return { status: "success", detail, raw: { id } };
   } catch {
     // Includes lost responses and ledger failure after a remote success.

@@ -1,3 +1,4 @@
+import { conversationPage, InvalidConversationCursor } from "@/lib/platform/conversation-pages";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { DbConversationsRepository, replyWindowFrom } from "@/lib/platform/conversations-service";
@@ -54,6 +55,14 @@ export async function GET(request: Request) {
     }
     // Quem está olhando: a tela separa "Minhas" das outras e sabe quando a conversa é de um colega.
     const viewer = guard.user ? { id: guard.user.id, name: guard.user.name } : null;
+    if (url.searchParams.get("view") === "fila") {
+      const page = await conversationPage(db, {
+        view: "fila", actorId: guard.user?.id, sector: url.searchParams.get("sector") ?? "todos",
+        search: url.searchParams.get("q"), cursor: url.searchParams.get("cursor"),
+        totalsOnly: url.searchParams.get("totals") === "1", limit: LIST_LIMIT,
+      });
+      return NextResponse.json({ available: true, ...page, channelState, viewer });
+    }
     const items = await repository.listConversations(LIST_LIMIT, url.searchParams.get("q"));
     // Setor e protocolo do atendimento aberto de cada conversa, numa consulta só.
     const open = await tickets.openMany(items.map((item) => item.externalConversationId)).catch(() => new Map());
@@ -62,7 +71,8 @@ export async function GET(request: Request) {
       return ticket ? { ...item, ticket: { protocol: ticket.protocol, queue: ticket.queue, stage: ticket.stage } } : item;
     });
     return NextResponse.json({ available: true, items: withTickets, channelState, viewer });
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidConversationCursor) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ available: false, detail: "Histórico de conversas indisponível", items: [], messages: [], channelState });
   }
 }

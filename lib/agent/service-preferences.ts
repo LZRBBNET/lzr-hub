@@ -16,7 +16,7 @@ export function servicePreferences(message: string, history: ChatMessage[] = [])
   // 01/12: "eu não uso mais a BBNET, por que estão me cobrando?" e "não tenho essa fatura vencida, eu pago todo mês"
   // ganhavam pedido de CPF e PIX.
   const dispute = /\b(?:nao reconheco|desconheco|contestar|contestacao)\b[^.!?]{0,45}\b(?:cobranca|fatura|boleto)\b|\b(?:cobranca|fatura|boleto)\b[^.!?]{0,45}\b(?:nao reconheco|fraude|indevid[oa])\b/.test(own)
-    || /\b(?:nao (?:uso|utilizo|tenho) (?:mais|mas)|ja (?:cancelei|pedi (?:o )?cancelamento)|(?:por ?que|pq|porque) (?:\w+ )?(?:estao|tao|ta|esta|to) (?:me |mim )?cobrando|nao (?:tenho|devo) (?:essa|esta|nenhuma|essas|estas) faturas?|nao devo nada|cobranca indevida)\b/.test(own);
+    || /\b(?:nao (?:uso|utilizo|tenho) (?:mais|mas) (?:a |o |os )?(?:bb\s*net|servicos? (?:de voces|da bb\s*net)|seus servicos?)|nao sou mais (?:um[ao]? )?(?:cliente|assinante)|ja (?:cancelei|pedi (?:o )?cancelamento)\b(?! (?:d[oa] |o |a |minha |meu )?(?:visita|agendamento|chamado|pedido|boleto|teste)\b)|(?:por ?que|pq|porque) (?:\w+ )?(?:estao|tao|ta|esta|to) (?:me |mim )?cobrando|nao (?:tenho|devo) (?:essa|esta|nenhuma|essas|estas) faturas?|nao devo nada|cobranca indevida)\b/.test(own);
   // Review only threats aimed at people. Literal targets avoid idioms such as
   // "bater um papo" and "matar a saudade"; negation is scoped to that statement.
   const threatClauses = own.split(/[.!?;]|\bmas\b|\bporem\b/).map(s => s.trim());

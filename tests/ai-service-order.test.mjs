@@ -104,7 +104,7 @@ test("IXC recusa (HTTP 200 com type error): bloqueado no ledger, sem afirmar OS 
 
 test("o que o cliente lê: OS aberta com número, OS já existente, ou pedido registrado", () => {
   const tarde = new Date("2026-11-18T17:00:00Z"); // quarta, 14h em Brasília
-  assert.equal(requestFooter("P1", "tecnico", tarde, { id: "301041" }), "Prontinho, abri a ordem de serviço nº 301041 (protocolo P1)! 🙌 Antes de sair, o técnico vai te ligar para confirmar se tem alguém em casa.");
+  assert.equal(requestFooter("P1", "tecnico", tarde, { id: "301041" }), "Prontinho, abri a ordem de serviço nº 301041 (protocolo P1)! 🙌 A equipe pode combinar os detalhes da visita com você por aqui.");
   assert.match(requestFooter("P1", "tecnico", tarde, { id: "555", existing: true }), /Você já tem uma ordem de serviço aberta, a nº 555/);
   assert.match(requestFooter("P1", "comercial", tarde), /Seu pedido ficou registrado no protocolo P1, e a equipe de comercial dá continuidade/);
 });
@@ -345,4 +345,143 @@ test("localização do cliente: a OS sai com as coordenadas do pin e o link do m
   assert.equal(result.status, "success");
   assert.match(sent[0].message, /Localização enviada pelo cliente no WhatsApp: https:\/\/maps\.google\.com\/\?q=-10\.6834,-37\.4251/);
   if (sent[0].address) { assert.equal(sent[0].address.latitude, "-10.6834"); assert.equal(sent[0].address.longitude, "-37.4251"); }
+}));
+
+test("Meta: antes de gravar confere o login e a hora da leitura, não só o pedido do modelo", async () => withWrite(async () => {
+  const now = new Date("2026-12-03T13:50:00Z");
+  const sent = [];
+  const p = provider();
+  const original = await p.getServiceDiagnosis();
+  original.logins[0].lastDisconnectedAt = "2026-12-03 10:46:00";
+  let row = { loginId: "32844", rxDbm: null, txDbm: null, explicitNoSignal: true, readAt: "2026-12-03 10:45:00" };
+  p.getServiceDiagnosis = async () => ({ ...original, fiber: [row] });
+  const deps = { enabled: true, requireCurrentOpticalEvidence: true, provider: p, ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "qa", now: () => now };
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "blocked");
+  row = { ...row, loginId: "44444", readAt: "2026-12-03 10:49:00" };
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "blocked");
+  assert.equal(sent.length, 0);
+  row = { ...row, loginId: "32844" };
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "success");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].loginId, "32844");
+}));
+
+test("Meta: reutiliza ordem vinculada, ignora a de outro contrato e segura vínculo desconhecido", async () => withWrite(async () => {
+  const now = new Date("2026-12-03T13:50:00Z");
+  const sent = [];
+  const p = provider();
+  const data = await p.getServiceDiagnosis();
+  data.logins[0].lastDisconnectedAt = "2026-12-03 10:46:00";
+  data.fiber = [{ loginId: "32844", rxDbm: null, txDbm: null, explicitNoSignal: true, readAt: "2026-12-03 10:49:00" }];
+  p.getServiceDiagnosis = async () => data;
+  p.reconcileServiceOrder = async (customerId, contractId, id) => {
+    if (id === "77777" && !data.openServiceOrders[0]?.contractId) throw new Error("não confirmou");
+    return { id, customerId, contractId, status: "A" };
+  };
+  const deps = { enabled: true, requireCurrentOpticalEvidence: true, provider: p, ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "qa", now: () => now };
+  const order = { id: "77777", status: "A", subjectId: "14" };
+  data.openServiceOrders = [{ ...order, contractId: "48882" }];
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "existing");
+  data.openServiceOrders = [order];
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "blocked");
+  assert.equal(sent.length, 0);
+  data.openServiceOrders = [{ ...order, contractId: "77778" }];
+  assert.equal((await openAiServiceOrder(deps, INPUT)).status, "success");
+  assert.equal(sent.length, 1);
+}));
+
+test("a reserva antiga bloqueia outro endereço do mesmo assunto sem reaproveitar sua O.S.; só abre após baixa confirmada", async () => withWrite(async () => {
+  const ledger = new MemoryIxcWriteOperationsRepository();
+  const contracts = ["36058", "48901"].map(id => ({ id, status: "A" }));
+  const loginsByContract = { "36058": [{ id: "500", online: false }], "48901": [{ id: "600", online: false }] };
+  const closedOrders = [];
+  const p = provider({ contracts, loginsByContract, closedOrders });
+  const reconciled = [];
+  const reconcile = p.reconcileServiceOrder;
+  p.reconcileServiceOrder = async (...args) => {
+    reconciled.push(args.slice(0, 3));
+    return reconcile(...args);
+  };
+  const writes = [];
+  const deps = { enabled: true, provider: p, ledger, correlationId: "qa", open: async order => {
+    writes.push(order);
+    return { raw: { id: writes.length === 1 ? "301399" : "301400" } };
+  } };
+  const a = { ...INPUT, ticketId: "primeiro", contractId: "36058" };
+  const b = { ...INPUT, ticketId: "outro", contractId: "48901" };
+  assert.equal((await openAiServiceOrder(deps, a)).orderId, "301399");
+  assert.equal((await openAiServiceOrder(deps, a)).orderId, "301399");
+  assert.equal((await openAiServiceOrder(deps, { ...a, ticketId: "mesmo-contrato" })).status, "blocked");
+  const reservation = await openAiServiceOrder(deps, b);
+  assert.equal(reservation.status, "blocked");
+  assert.equal(reservation.orderId, undefined, "a ordem do endereço A não cobre B");
+  assert.match(reservation.detail, /Já existe tentativa reservada/);
+  assert.deepEqual(writes.map(order => [order.contractId, order.loginId]), [["36058", "500"]]);
+
+  const scope = ledger.rows.find(row => row.operation === "service_order.scope");
+  const saved = scope.detail;
+  scope.detail = JSON.stringify({ serviceOrderId: "301399" }); // legado sem vínculo auditável
+  closedOrders.push("301399");
+  const readsBefore = reconciled.length;
+  const legacy = await openAiServiceOrder(deps, { ...b, ticketId: "legado" });
+  assert.equal(legacy.status, "blocked");
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(reconciled.length, readsBefore, "não reconcilia assumindo o contrato do legado");
+  assert.equal(writes.length, 1);
+  scope.detail = saved;
+
+  assert.equal((await openAiServiceOrder(deps, b)).status, "blocked", "replay não converte recusa em escrita");
+  assert.equal((await openAiServiceOrder(deps, { ...b, ticketId: "novo-episodio" })).orderId, "301400");
+  assert.deepEqual(writes.map(order => [order.contractId, order.loginId]), [["36058", "500"], ["48901", "600"]]);
+  assert.deepEqual(reconciled.slice(-2), [["21857", "36058", "301399"], ["21857", "48901", "301400"]]);
+}));
+
+test("dois endereços: a escrita reconsulta apenas o login confirmado e exige login, endereço e período na releitura", async () => withWrite(async () => {
+  const { visitAddressCandidate } = await import("../lib/platform/visit-address-shared.ts");
+  const now = new Date("2026-12-03T13:50:00Z");
+  const contracts = ["36058", "48901"].map(id => ({ id, status: "A", internetStatus: "A", trustUnlockActive: false }));
+  const p = provider({ contracts, loginsByContract: { "36058": [{ id: "500", online: true }], "48901": [{ id: "600", online: false }] } });
+  const sources = { customer: {}, contract: { endereco: "Rua Comercial", numero: "25", cidade: "1771" },
+    login: { id: "600", id_contrato: "48901", endereco_padrao_cliente: "N", endereco: "Rua Exemplo",
+      numero: "80", cidade: "1771", bairro: "Centro" } };
+  p.getServiceOrderAddressSources = async () => sources;
+  let mode = "stale", reads = [];
+  p.getServiceDiagnosis = async (_customer, _corr, selectedLogin) => {
+    reads.push(selectedLogin);
+    return { contracts, logins: [{ id: "500", contractId: "36058", online: true }, { id: "600", contractId: "48901", online: false, lastDisconnectedAt: "2026-12-03 10:46:00" }],
+      openServiceOrders: [{ id: "301111", contractId: "36058", status: "A", subjectId: "14" }],
+      fiber: [
+        { loginId: "500", rxDbm: -19, txDbm: null, readAt: "2026-12-03 10:49:00" },
+        ...(mode === "wrong" ? [] : [{ loginId: "600", rxDbm: null, txDbm: null, explicitNoSignal: true,
+          readAt: mode === "stale" ? "2026-12-03 10:39:00" : "2026-12-03 10:49:00" }]),
+      ] };
+  };
+  const sent = [];
+  p.reconcileServiceOrder = async (customerId, contractId, id) => {
+    const order = sent.at(-1);
+    return { id, customerId, contractId, status: "A", loginId: mode === "bad-login" ? "500" : "600",
+      // Alguns assuntos podem recalcular o destino: o ID continua certo, mas o endereço escrito volta diferente.
+      addressText: mode === "bad-address" ? "SE Campo do Brito - Rua Comercial, 25" : order.address.text,
+      bestTime: mode === "bad-period" ? "M" : order.bestTime };
+  };
+  const input = { ...INPUT, contractId: "48901", verifiedNoConnection: true,
+    visitAddressProof: visitAddressCandidate("48901", "600", sources) };
+  for (const variant of ["stale", "wrong", "bad-login", "bad-address", "bad-period", "ok"]) {
+    mode = variant;
+    const result = await openAiServiceOrder({ enabled: true, requireVisitAddress: true, requireCurrentOpticalEvidence: true,
+      provider: p, ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "c", now: () => now }, input);
+    assert.equal(result.status, ["stale", "wrong"].includes(variant) ? "blocked" : variant === "ok" ? "success" : "unknown", variant);
+    if (["stale", "wrong"].includes(variant)) assert.equal(sent.length, 0);
+    if (variant !== "ok") assert.equal(result.orderId, undefined, variant);
+  }
+  assert.deepEqual(reads, Array(6).fill("600"));
+  assert.deepEqual(sent.map(o => [o.contractId, o.loginId, o.bestTime]), Array.from({length: 4}, () => ["48901","600","T"]));
+  assert.ok(sent.every(o => /Rua Exemplo, 80/i.test(o.address.text)));
+  mode = "bad-address";
+  const deps = { enabled: true, requireVisitAddress: true, requireCurrentOpticalEvidence: true, provider: p,
+    ledger: new MemoryIxcWriteOperationsRepository(), open: opener(sent), correlationId: "c", now: () => now };
+  assert.equal((await openAiServiceOrder(deps, input)).status, "unknown");
+  const writes = sent.length;
+  assert.notEqual((await openAiServiceOrder(deps, input)).status, "success");
+  assert.equal(sent.length, writes, "a divergência após escrita nunca autoriza reentregar a ordem");
 }));
